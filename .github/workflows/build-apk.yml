@@ -1,0 +1,142 @@
+name: Build Android APK (project1)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Initialize and sync Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Set minimal plain cobalt launcher icons (no logo)
+        run: |
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const zlib = require("zlib");
+
+          const crcTable = new Uint32Array(256);
+          for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+            crcTable[n] = c >>> 0;
+          }
+          function crc32(buf) {
+            let c = -1;
+            for (let i = 0; i < buf.length; i++) c = (c >>> 8) ^ crcTable[(c ^ buf[i]) & 0xff];
+            return (c ^ -1) >>> 0;
+          }
+          function chunk(type, data) {
+            const len = Buffer.alloc(4);
+            len.writeUInt32BE(data.length, 0);
+            const t = Buffer.from(type, "ascii");
+            const crc = Buffer.alloc(4);
+            crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+            return Buffer.concat([len, t, data, crc]);
+          }
+          function solidPNG(size, r, g, b, a = 255) {
+            const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+            const ihdr = Buffer.alloc(13);
+            ihdr.writeUInt32BE(size, 0);
+            ihdr.writeUInt32BE(size, 4);
+            ihdr[8] = 8; ihdr[9] = 6;
+            const raw = Buffer.alloc(size * (1 + size * 4));
+            for (let y = 0; y < size; y++) {
+              const rowStart = y * (1 + size * 4);
+              raw[rowStart] = 0;
+              for (let x = 0; x < size; x++) {
+                const o = rowStart + 1 + x * 4;
+                raw[o] = r; raw[o + 1] = g; raw[o + 2] = b; raw[o + 3] = a;
+              }
+            }
+            return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+          }
+          const resDir = "android/app/src/main/res";
+          const sizes = {
+            "mipmap-mdpi": 48,
+            "mipmap-hdpi": 72,
+            "mipmap-xhdpi": 96,
+            "mipmap-xxhdpi": 144,
+            "mipmap-xxxhdpi": 192,
+          };
+          for (const [folder, size] of Object.entries(sizes)) {
+            const dir = path.join(resDir, folder);
+            if (!fs.existsSync(dir)) continue;
+            fs.writeFileSync(path.join(dir, "ic_launcher.png"), solidPNG(size, 29, 78, 216, 255));
+            fs.writeFileSync(path.join(dir, "ic_launcher_round.png"), solidPNG(size, 29, 78, 216, 255));
+            fs.writeFileSync(path.join(dir, "ic_launcher_foreground.png"), solidPNG(size, 29, 78, 216, 255));
+          }
+          // Replace adaptive icon background color with matching cobalt #1d4ed8
+          const bgXml = path.join(resDir, "values/ic_launcher_background.xml");
+          if (fs.existsSync(bgXml)) {
+            fs.writeFileSync(bgXml, `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#1D4ED8</color>\n</resources>\n`);
+          }
+          // Ensure app name is project1
+          const stringsXml = path.join(resDir, "values/strings.xml");
+          if (fs.existsSync(stringsXml)) {
+            let content = fs.readFileSync(stringsXml, "utf8");
+            content = content.replace(/<string name="app_name">.*?<\/string>/, "<string name=\"app_name\">project1</string>");
+            content = content.replace(/<string name="title_activity_main">.*?<\/string>/, "<string name=\"title_activity_main\">project1</string>");
+            fs.writeFileSync(stringsXml, content);
+          }
+          console.log("Applied minimal cobalt icon and project1 label.");
+          '
+
+      - name: Accept Android SDK licenses and install platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-37" || true
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk project1_1.0.0.apk
+          ls -lh project1_1.0.0.apk
+
+      - name: Upload project1_1.0.0.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: project1_1.0.0.apk
+          path: project1_1.0.0.apk
+          if-no-files-found: error
