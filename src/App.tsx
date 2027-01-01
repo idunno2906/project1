@@ -886,10 +886,17 @@ export default function App() {
       {/* Top Bar Contract: 3 zones, 1 row, crisp single-line controls */}
       <header className="w-full pt-[env(safe-area-inset-top)] border-b border-[#e2e7ef] dark:border-[#1f2937] bg-white/85 dark:bg-[#121822]/85 backdrop-blur-sm">
         <div className="max-w-[1040px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text wordmark */}
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-[#f1f5f9] whitespace-nowrap shrink-0">
-            project1
-          </h1>
+          {/* Zone 1: Brand mark & wordmark */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img
+              src="/pwa-192x192.png"
+              alt="Logo project1"
+              className="w-8 h-8 rounded bg-white p-[1px] border border-[#dce2ec] dark:border-transparent object-contain shrink-0"
+            />
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-[#f1f5f9] whitespace-nowrap shrink-0">
+              project1
+            </h1>
+          </div>
 
           {/* Zone 2: Difficulty links (desktop) */}
           <nav

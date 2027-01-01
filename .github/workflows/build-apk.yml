@@ -41,78 +41,33 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Set minimal plain cobalt launcher icons (no logo)
+      - name: Apply custom project1 launcher icons
         run: |
+          RES_DIR="android/app/src/main/res"
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            DIR="$RES_DIR/mipmap-$density"
+            if [ -d "$DIR" ]; then
+              cp "public/android-icons/ic-$density.png" "$DIR/ic_launcher.png"
+              cp "public/android-icons/ic-$density.png" "$DIR/ic_launcher_round.png"
+              cp "public/android-icons/fg-$density.png" "$DIR/ic_launcher_foreground.png"
+            fi
+          done
+          cat > "$RES_DIR/values/ic_launcher_background.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#FFFFFF</color>
+          </resources>
+          EOF
           node -e '
           const fs = require("fs");
-          const path = require("path");
-          const zlib = require("zlib");
-
-          const crcTable = new Uint32Array(256);
-          for (let n = 0; n < 256; n++) {
-            let c = n;
-            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-            crcTable[n] = c >>> 0;
-          }
-          function crc32(buf) {
-            let c = -1;
-            for (let i = 0; i < buf.length; i++) c = (c >>> 8) ^ crcTable[(c ^ buf[i]) & 0xff];
-            return (c ^ -1) >>> 0;
-          }
-          function chunk(type, data) {
-            const len = Buffer.alloc(4);
-            len.writeUInt32BE(data.length, 0);
-            const t = Buffer.from(type, "ascii");
-            const crc = Buffer.alloc(4);
-            crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-            return Buffer.concat([len, t, data, crc]);
-          }
-          function solidPNG(size, r, g, b, a = 255) {
-            const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-            const ihdr = Buffer.alloc(13);
-            ihdr.writeUInt32BE(size, 0);
-            ihdr.writeUInt32BE(size, 4);
-            ihdr[8] = 8; ihdr[9] = 6;
-            const raw = Buffer.alloc(size * (1 + size * 4));
-            for (let y = 0; y < size; y++) {
-              const rowStart = y * (1 + size * 4);
-              raw[rowStart] = 0;
-              for (let x = 0; x < size; x++) {
-                const o = rowStart + 1 + x * 4;
-                raw[o] = r; raw[o + 1] = g; raw[o + 2] = b; raw[o + 3] = a;
-              }
-            }
-            return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
-          }
-          const resDir = "android/app/src/main/res";
-          const sizes = {
-            "mipmap-mdpi": 48,
-            "mipmap-hdpi": 72,
-            "mipmap-xhdpi": 96,
-            "mipmap-xxhdpi": 144,
-            "mipmap-xxxhdpi": 192,
-          };
-          for (const [folder, size] of Object.entries(sizes)) {
-            const dir = path.join(resDir, folder);
-            if (!fs.existsSync(dir)) continue;
-            fs.writeFileSync(path.join(dir, "ic_launcher.png"), solidPNG(size, 29, 78, 216, 255));
-            fs.writeFileSync(path.join(dir, "ic_launcher_round.png"), solidPNG(size, 29, 78, 216, 255));
-            fs.writeFileSync(path.join(dir, "ic_launcher_foreground.png"), solidPNG(size, 29, 78, 216, 255));
-          }
-          // Replace adaptive icon background color with matching cobalt #1d4ed8
-          const bgXml = path.join(resDir, "values/ic_launcher_background.xml");
-          if (fs.existsSync(bgXml)) {
-            fs.writeFileSync(bgXml, `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#1D4ED8</color>\n</resources>\n`);
-          }
-          // Ensure app name is project1
-          const stringsXml = path.join(resDir, "values/strings.xml");
+          const stringsXml = "android/app/src/main/res/values/strings.xml";
           if (fs.existsSync(stringsXml)) {
             let content = fs.readFileSync(stringsXml, "utf8");
             content = content.replace(/<string name="app_name">.*?<\/string>/, "<string name=\"app_name\">project1</string>");
             content = content.replace(/<string name="title_activity_main">.*?<\/string>/, "<string name=\"title_activity_main\">project1</string>");
             fs.writeFileSync(stringsXml, content);
           }
-          console.log("Applied minimal cobalt icon and project1 label.");
+          console.log("Applied custom logo icons and project1 label.");
           '
 
       - name: Configure pre-installed Android SDK

@@ -12,15 +12,15 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'project1',
           short_name: 'project1',
           description: 'Trò chơi Sudoku giải đố rèn luyện tư duy với Chế độ ẩn, ghi chú, gợi ý thông minh và chơi ngoại tuyến.',
           lang: 'vi',
-          theme_color: '#1d4ed8',
-          background_color: '#f3f5f8',
+          theme_color: '#ffffff',
+          background_color: '#ffffff',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
