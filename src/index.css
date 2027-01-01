@@ -1,0 +1,192 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Lora", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    background-color: #f3f5f8;
+    color: #111827;
+    overscroll-behavior-y: contain;
+    transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  button {
+    touch-action: manipulation;
+  }
+
+  html.dark body {
+    background-color: #0e131b;
+    color: #e6ecf5;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile pop animation when entering a digit */
+@keyframes cell-pop {
+  0% {
+    transform: scale(0.84);
+    opacity: 0.65;
+  }
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cell-error-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  45% { transform: translateX(3px); }
+  70% { transform: translateX(-2px); }
+  88% { transform: translateX(2px); }
+}
+
+@keyframes unit-complete-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  35% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes modal-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-cell-pop {
+  animation: cell-pop 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-cell-shake {
+  animation: cell-error-shake 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-unit-flash {
+  animation: unit-complete-flash 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-modal-enter {
+  animation: modal-enter 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-cell-pop,
+  .animate-cell-shake,
+  .animate-unit-flash,
+  .animate-modal-enter {
+    animation: none !important;
+  }
+}
+
+/* Subtle diagonal stripe pattern for conflict cells (non-hue-only affordance) */
+.conflict-stripe {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 6px,
+    rgba(190, 18, 60, 0.065) 6px,
+    rgba(190, 18, 60, 0.065) 7.5px
+  );
+}
+
+html.dark .conflict-stripe {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 6px,
+    rgba(251, 113, 133, 0.09) 6px,
+    rgba(251, 113, 133, 0.09) 7.5px
+  );
+}
+
+/* Hidden Mode tactile veil pattern (cool archival slate hatching) */
+.hidden-cell-pattern {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(71, 85, 105, 0.07),
+    rgba(71, 85, 105, 0.07) 4px,
+    transparent 4px,
+    transparent 10px
+  );
+}
+
+html.dark .hidden-cell-pattern {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.1),
+    rgba(148, 163, 184, 0.1) 4px,
+    transparent 4px,
+    transparent 10px
+  );
+}
+
+@keyframes cell-hide-mask {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cell-reveal-num {
+  0% {
+    opacity: 0.15;
+    transform: scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-cell-hide {
+  animation: cell-hide-mask 210ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-cell-reveal {
+  animation: cell-reveal-num 230ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-cell-hide,
+  .animate-cell-reveal {
+    animation: none !important;
+  }
+}

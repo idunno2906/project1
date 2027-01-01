@@ -1,0 +1,6 @@
+{
+  "name": "Sudoku Cổ Điển",
+  "description": "Trò chơi Sudoku giải đố rèn luyện tư duy với 4 cấp độ khó, chế độ ghi chú, gợi ý thông minh, âm thanh tinh tế và lưu tiến trình tự động.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
