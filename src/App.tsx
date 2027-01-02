@@ -13,6 +13,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { User, onAuthStateChanged } from 'firebase/auth';
 import { ControlsPanel } from './components/ControlsPanel';
 import {
   GameOverModal,
@@ -20,8 +21,19 @@ import {
   StatsModal,
   VictoryModal,
 } from './components/Modals';
+import { MultiplayerLobby } from './components/MultiplayerLobby';
+import { MultiplayerMatch } from './components/MultiplayerMatch';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SudokuBoard } from './components/SudokuBoard';
+import { TitleScreen } from './components/TitleScreen';
+import { auth, testConnection } from './lib/firebase';
+import {
+  leaveRoom,
+  resetPlayerForNewRound,
+  subscribeToPlayers,
+  subscribeToRoom,
+} from './services/multiplayerService';
+import { RoomDoc, RoomPlayerDoc } from './types/multiplayer';
 import {
   CellPos,
   DIFFICULTIES,
@@ -67,6 +79,8 @@ import {
 
 const DEFAULT_MAX_MISTAKES = 3;
 const MAX_HISTORY = 120;
+
+type AppScreen = 'TITLE' | 'SINGLE' | 'MULTI_LOBBY' | 'MULTI_MATCH';
 
 interface InitialBundle {
   difficulty: Difficulty;
@@ -172,6 +186,18 @@ export default function App() {
   const [hiddenModeUsed, setHiddenModeUsed] = useState<boolean>(init.hiddenModeUsed);
   const [isNewBest, setIsNewBest] = useState<boolean>(false);
   const [noticeText, setNoticeText] = useState<string | null>(null);
+  const [screen, setScreen] = useState<AppScreen>('TITLE');
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [roomDoc, setRoomDoc] = useState<RoomDoc | null>(null);
+  const [roomPlayers, setRoomPlayers] = useState<RoomPlayerDoc[]>([]);
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const screenRef = useRef<AppScreen>('TITLE');
+  useEffect(() => {
+    screenRef.current = screen;
+  }, [screen]);
+
   const [showStatsModal, setShowStatsModal] = useState<boolean>(false);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [pendingNewGameDiff, setPendingNewGameDiff] = useState<Difficulty | null>(null);
@@ -218,6 +244,65 @@ export default function App() {
     saveSettings(settings);
   }, [settings]);
 
+  // Initialize Firebase connection test and Auth listener once
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthLoading(false);
+    });
+    return () => unsub();
+  }, []);
+
+  // Subscribe to active multiplayer room & player list
+  useEffect(() => {
+    if (!activeRoomCode || !user) {
+      setRoomDoc(null);
+      setRoomPlayers([]);
+      return;
+    }
+    setRoomError(null);
+    const unsubRoom = subscribeToRoom(
+      activeRoomCode,
+      (nextRoom) => {
+        setRoomDoc(nextRoom);
+        if (!nextRoom) {
+          setRoomError('Phòng thi đấu đã được đóng hoặc không còn tồn tại.');
+          setActiveRoomCode(null);
+          setRoomPlayers([]);
+          setScreen((prev) => (prev === 'MULTI_MATCH' ? 'MULTI_LOBBY' : prev));
+          return;
+        }
+        if (nextRoom.status === 'playing') {
+          setScreen('MULTI_MATCH');
+        } else if (nextRoom.status === 'lobby' && screenRef.current === 'MULTI_MATCH') {
+          void resetPlayerForNewRound(
+            nextRoom.code,
+            user.uid,
+            nextRoom.roundNumber
+          ).catch(() => {});
+          setScreen('MULTI_LOBBY');
+        }
+      },
+      () => {
+        setRoomError('Mất kết nối tạm thời với phòng thi đấu. Vui lòng thử lại.');
+      }
+    );
+
+    const unsubPlayers = subscribeToPlayers(
+      activeRoomCode,
+      (list) => setRoomPlayers(list),
+      () => {
+        setRoomError('Không thể cập nhật danh sách người chơi lúc này.');
+      }
+    );
+
+    return () => {
+      unsubRoom();
+      unsubPlayers();
+    };
+  }, [activeRoomCode, user]);
+
   // Persist game state whenever core fields change
   useEffect(() => {
     saveGame({
@@ -251,8 +336,9 @@ export default function App() {
     hiddenModeUsed,
   ]);
 
-  // Timer loop (pauses when modal open, game paused/ended, or browser tab hidden)
+  // Timer loop (pauses outside single-player, when modal open, game paused/ended, or browser tab hidden)
   const isTimerActive =
+    screen === 'SINGLE' &&
     status === 'PLAYING' &&
     !showStatsModal &&
     !showSettingsModal &&
@@ -781,8 +867,13 @@ export default function App() {
         return;
       }
 
-      // Ignore game keys when modal is open
-      if (showStatsModal || showSettingsModal || pendingNewGameDiff !== null) {
+      // Ignore game keys when modal is open or not on Single Player board
+      if (
+        screen !== 'SINGLE' ||
+        showStatsModal ||
+        showSettingsModal ||
+        pendingNewGameDiff !== null
+      ) {
         return;
       }
 
@@ -862,6 +953,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    screen,
     status,
     showStatsModal,
     showSettingsModal,
@@ -876,18 +968,133 @@ export default function App() {
     handleHint,
   ]);
 
+  const handleLeaveMultiplayerRoom = useCallback(async () => {
+    const codeToLeave = activeRoomCode;
+    const roomToLeave = roomDoc;
+    setActiveRoomCode(null);
+    setRoomDoc(null);
+    setRoomPlayers([]);
+    setRoomError(null);
+    setScreen('MULTI_LOBBY');
+    if (user && codeToLeave) {
+      await leaveRoom(user, codeToLeave, roomToLeave);
+    }
+  }, [activeRoomCode, roomDoc, user]);
+
+  const savedGameSummary =
+    filledCount > initialCluesCount &&
+    status !== 'VICTORY' &&
+    status !== 'GAME_OVER'
+      ? { difficulty, filledCount }
+      : null;
+
   const mistakeText =
     settings.mistakeLimitEnabled && !unlimitedContinuation
       ? `Lỗi: ${mistakes}/${DEFAULT_MAX_MISTAKES}`
       : `Lỗi: ${mistakes}`;
+
+  if (screen === 'TITLE') {
+    return (
+      <>
+        <TitleScreen
+          settings={settings}
+          savedGameSummary={savedGameSummary}
+          onPlayOffline={() => setScreen('SINGLE')}
+          onPlayMultiplayer={() => {
+            setRoomError(null);
+            setScreen('MULTI_LOBBY');
+          }}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onToggleTheme={() =>
+            handleUpdateSettings({
+              theme: settings.theme === 'dark' ? 'light' : 'dark',
+            })
+          }
+          onToggleSound={() =>
+            handleUpdateSettings({ soundEnabled: !settings.soundEnabled })
+          }
+        />
+
+        {showSettingsModal && (
+          <SettingsModal
+            settings={settings}
+            onUpdate={handleUpdateSettings}
+            onClose={() => setShowSettingsModal(false)}
+          />
+        )}
+
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (screen === 'MULTI_LOBBY') {
+    return (
+      <>
+        <MultiplayerLobby
+          user={user}
+          authLoading={authLoading}
+          room={roomDoc}
+          players={roomPlayers}
+          activeRoomCode={activeRoomCode}
+          roomError={roomError}
+          defaultDifficulty={difficulty}
+          defaultHiddenMode={settings.hiddenMode}
+          onEnterRoom={(code) => {
+            setRoomError(null);
+            setActiveRoomCode(code);
+          }}
+          onLeaveRoom={handleLeaveMultiplayerRoom}
+          onBackToTitle={() => {
+            setRoomError(null);
+            setScreen('TITLE');
+          }}
+        />
+
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (screen === 'MULTI_MATCH' && user && roomDoc && roomDoc.puzzle) {
+    return (
+      <>
+        <MultiplayerMatch
+          user={user}
+          room={roomDoc}
+          players={roomPlayers}
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onLeaveRoom={handleLeaveMultiplayerRoom}
+        />
+
+        {showSettingsModal && (
+          <SettingsModal
+            settings={settings}
+            onUpdate={handleUpdateSettings}
+            onClose={() => setShowSettingsModal(false)}
+          />
+        )}
+
+        <OfflineIndicator />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f3f5f8] dark:bg-[#0e131b] text-[#111827] dark:text-[#e6ecf5] transition-colors duration-200 pb-[env(safe-area-inset-bottom)]">
       {/* Top Bar Contract: 3 zones, 1 row, crisp single-line controls */}
       <header className="w-full pt-[env(safe-area-inset-top)] border-b border-[#e2e7ef] dark:border-[#1f2937] bg-white/85 dark:bg-[#121822]/85 backdrop-blur-sm">
         <div className="max-w-[1040px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand mark & wordmark */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 1: Brand mark & wordmark (click to return to Title Screen) */}
+          <button
+            type="button"
+            onClick={() => setScreen('TITLE')}
+            aria-label="Về màn hình chính"
+            title="Về màn hình chính"
+            className="flex items-center gap-2.5 shrink-0 cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]"
+          >
             <img
               src="/pwa-192x192.png"
               alt="Logo project1"
@@ -896,7 +1103,7 @@ export default function App() {
             <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-[#f1f5f9] whitespace-nowrap shrink-0">
               project1
             </h1>
-          </div>
+          </button>
 
           {/* Zone 2: Difficulty links (desktop) */}
           <nav

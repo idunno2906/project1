@@ -418,7 +418,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 interface SettingsModalProps {
   settings: GameSettings;
   onUpdate: (patch: Partial<GameSettings>) => void;
-  onRestartPuzzle: () => void;
+  onRestartPuzzle?: () => void;
   onClose: () => void;
 }
 
@@ -535,17 +535,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </div>
 
       <div className="mt-5 pt-4 border-t border-[#e8edf4] dark:border-[#253041] flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            onRestartPuzzle();
-            onClose();
-          }}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] dark:text-[#94a3b8] hover:text-[#111827] dark:hover:text-[#eef2f7] cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          Làm lại ván hiện tại
-        </button>
+        {onRestartPuzzle ? (
+          <button
+            type="button"
+            onClick={() => {
+              onRestartPuzzle();
+              onClose();
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] dark:text-[#94a3b8] hover:text-[#111827] dark:hover:text-[#eef2f7] cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Làm lại ván hiện tại
+          </button>
+        ) : (
+          <span />
+        )}
         <button
           type="button"
           onClick={onClose}

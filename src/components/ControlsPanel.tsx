@@ -38,6 +38,7 @@ interface ControlsPanelProps {
   onOpenSettings: () => void;
   lockModeEnabled: boolean;
   hiddenMode: boolean;
+  competitiveMode?: boolean;
 }
 
 export const ControlsPanel: React.FC<ControlsPanelProps> = ({
@@ -65,6 +66,7 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
   onOpenSettings,
   lockModeEnabled,
   hiddenMode,
+  competitiveMode = false,
 }) => {
   const activePadDigit = lockedDigit ?? selectedDigit;
 
@@ -127,13 +129,17 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
         <button
           type="button"
           onClick={onHint}
-          disabled={isPaused || hintsRemaining <= 0}
-          title={`Gợi ý thông minh (H) — Còn ${hintsRemaining}/${maxHints}`}
+          disabled={isPaused || competitiveMode || hintsRemaining <= 0}
+          title={
+            competitiveMode
+              ? 'Gợi ý bị tắt trong chế độ thi đấu online'
+              : `Gợi ý thông minh (H) — Còn ${hintsRemaining}/${maxHints}`
+          }
           className="relative flex flex-col items-center justify-center gap-1 min-h-[54px] px-1 py-2 rounded-md bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] text-[#1f2937] dark:text-[#e2e8f0] hover:bg-amber-50 dark:hover:bg-amber-950/30 hover:border-amber-300 dark:hover:border-amber-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]"
         >
           <Lightbulb className="w-[18px] h-[18px]" strokeWidth={1.9} />
           <span className="text-[11px] font-medium whitespace-nowrap tabular-nums">
-            Gợi ý ({hintsRemaining})
+            {competitiveMode ? 'Không gợi ý' : `Gợi ý (${hintsRemaining})`}
           </span>
         </button>
       </div>
@@ -196,11 +202,15 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
         <button
           type="button"
           onClick={onToggleHiddenMode}
-          disabled={isPaused}
+          disabled={isPaused || competitiveMode}
           aria-pressed={hiddenMode}
-          title="Sau mỗi lần điền số, tạm ẩn 2 ô ngẫu nhiên để thử thách trí nhớ"
+          title={
+            competitiveMode
+              ? 'Chế độ ẩn được khóa theo kết quả bình chọn của phòng'
+              : 'Sau mỗi lần điền số, tạm ẩn 2 ô ngẫu nhiên để thử thách trí nhớ'
+          }
           className={[
-            'inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40',
+            'inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]',
             hiddenMode
               ? 'bg-[#1e293b] dark:bg-[#e2e8f0] border-[#1e293b] dark:border-[#e2e8f0] text-white dark:text-[#0f172a]'
@@ -208,7 +218,13 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
           ].join(' ')}
         >
           <EyeOff className="w-3.5 h-3.5" />
-          {hiddenMode ? 'Chế độ ẩn: Bật' : 'Chế độ ẩn'}
+          {competitiveMode
+            ? hiddenMode
+              ? 'Ẩn: Theo vote (Bật)'
+              : 'Ẩn: Theo vote (Tắt)'
+            : hiddenMode
+            ? 'Chế độ ẩn: Bật'
+            : 'Chế độ ẩn'}
         </button>
 
         <button

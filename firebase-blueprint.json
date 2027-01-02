@@ -1,0 +1,200 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "A real-time multiplayer Sudoku racing room supporting 2 to 8 players, voting for difficulty and Hidden Mode, and shared match state.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "6-character uppercase room code matching the document ID.",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room creator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Current lifecycle state of the room.",
+          "enum": ["lobby", "playing", "finished"]
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Maximum allowed players in a room (strictly 8)."
+        },
+        "minPlayers": {
+          "type": "integer",
+          "description": "Minimum players required to start a match (strictly 2)."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current count of joined players (0 to 8), updated atomically with player docs."
+        },
+        "selectedDifficulty": {
+          "type": "string",
+          "description": "Difficulty chosen by majority vote when starting the match.",
+          "enum": ["easy", "medium", "hard", "expert"]
+        },
+        "selectedHiddenMode": {
+          "type": "boolean",
+          "description": "Hidden Mode setting chosen by majority vote when starting the match."
+        },
+        "puzzle": {
+          "type": "string",
+          "description": "Flattened 81-character Sudoku puzzle string (empty in lobby)."
+        },
+        "solution": {
+          "type": "string",
+          "description": "Flattened 81-character Sudoku solution string (empty in lobby)."
+        },
+        "winnerUid": {
+          "type": "string",
+          "description": "UID of the first player to finish correctly (empty until finished)."
+        },
+        "winnerName": {
+          "type": "string",
+          "description": "Display nickname of the winner (empty until finished).",
+          "maxLength": 24
+        },
+        "winnerTimeSeconds": {
+          "type": "integer",
+          "description": "Elapsed seconds taken by the winner (0 until finished)."
+        },
+        "roundNumber": {
+          "type": "integer",
+          "description": "Monotonically increasing round counter starting at 1."
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest match start (or room creation while in lobby)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last room mutation."
+        }
+      },
+      "required": [
+        "code",
+        "hostUid",
+        "status",
+        "maxPlayers",
+        "minPlayers",
+        "playerCount",
+        "selectedDifficulty",
+        "selectedHiddenMode",
+        "puzzle",
+        "solution",
+        "winnerUid",
+        "winnerName",
+        "winnerTimeSeconds",
+        "roundNumber",
+        "startedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "A participant in a multiplayer Sudoku room, holding their display nickname (no PII/email), lobby votes, and live match progress.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player (matches document ID).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "6-character uppercase room code matching parent room document ID.",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Public game nickname chosen by the player (no email stored).",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "voteDifficulty": {
+          "type": "string",
+          "description": "Player vote for match difficulty.",
+          "enum": ["easy", "medium", "hard", "expert"]
+        },
+        "voteHidden": {
+          "type": "boolean",
+          "description": "Player vote for enabling Hidden Mode."
+        },
+        "filledCount": {
+          "type": "integer",
+          "description": "Number of correctly filled cells on the player's board (0 to 81)."
+        },
+        "mistakes": {
+          "type": "integer",
+          "description": "Number of mistakes made during the current round."
+        },
+        "finished": {
+          "type": "boolean",
+          "description": "Whether the player has accurately completed the board."
+        },
+        "finishTimeSeconds": {
+          "type": "integer",
+          "description": "Elapsed seconds when the player completed the board (0 if unfinished)."
+        },
+        "roundNumber": {
+          "type": "integer",
+          "description": "Round number this player progress belongs to."
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the player joined the room."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last player update."
+        }
+      },
+      "required": [
+        "uid",
+        "roomCode",
+        "name",
+        "voteDifficulty",
+        "voteHidden",
+        "filledCount",
+        "mistakes",
+        "finished",
+        "finishTimeSeconds",
+        "roundNumber",
+        "joinedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Multiplayer game room documents keyed by 6-character uppercase room codes. List queries are forbidden to prevent room scraping."
+    },
+    "/rooms/{roomCode}/players/{playerUid}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Player subcollection for each room, containing nickname, difficulty/hidden votes, and live match progress."
+    }
+  }
+}

@@ -1,0 +1,288 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidDifficulty(diff) {
+      return diff is string && diff in ['easy', 'medium', 'hard', 'expert'];
+    }
+
+    function isValidSudokuString(val, allowZeros) {
+      return val is string && val.size() == 81 && (
+        allowZeros ? val.matches('^[0-9]{81}$') : val.matches('^[1-9]{81}$')
+      );
+    }
+
+    function roomExists(roomCode) {
+      return exists(/databases/$(database)/documents/rooms/$(roomCode));
+    }
+
+    function roomData(roomCode) {
+      return get(/databases/$(database)/documents/rooms/$(roomCode)).data;
+    }
+
+    function isRoomMember(roomCode) {
+      return isVerified() && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid));
+    }
+
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'hostUid', 'status', 'maxPlayers', 'minPlayers', 'playerCount',
+          'selectedDifficulty', 'selectedHiddenMode', 'puzzle', 'solution',
+          'winnerUid', 'winnerName', 'winnerTimeSeconds', 'roundNumber',
+          'startedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'hostUid', 'status', 'maxPlayers', 'minPlayers', 'playerCount',
+          'selectedDifficulty', 'selectedHiddenMode', 'puzzle', 'solution',
+          'winnerUid', 'winnerName', 'winnerTimeSeconds', 'roundNumber',
+          'startedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.code == roomCode
+        && isValidRoomCode(data.code)
+        && isValidId(data.hostUid)
+        && data.status in ['lobby', 'playing', 'finished']
+        && data.maxPlayers == 8
+        && data.minPlayers == 2
+        && data.playerCount is int && data.playerCount >= 0 && data.playerCount <= 8
+        && isValidDifficulty(data.selectedDifficulty)
+        && data.selectedHiddenMode is bool
+        && data.puzzle is string && (data.puzzle == '' || isValidSudokuString(data.puzzle, true))
+        && data.solution is string && (data.solution == '' || isValidSudokuString(data.solution, false))
+        && data.winnerUid is string && data.winnerUid.size() <= 128
+        && data.winnerName is string && data.winnerName.size() <= 24
+        && data.winnerTimeSeconds is int && data.winnerTimeSeconds >= 0 && data.winnerTimeSeconds <= 86400
+        && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 10000
+        && data.startedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomPlayer(data, roomCode, playerUid) {
+      return data.keys().hasAll([
+          'uid', 'roomCode', 'name', 'voteDifficulty', 'voteHidden',
+          'filledCount', 'mistakes', 'finished', 'finishTimeSeconds',
+          'roundNumber', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'roomCode', 'name', 'voteDifficulty', 'voteHidden',
+          'filledCount', 'mistakes', 'finished', 'finishTimeSeconds',
+          'roundNumber', 'joinedAt', 'updatedAt'
+        ])
+        && data.uid == playerUid
+        && isValidId(data.uid)
+        && data.roomCode == roomCode
+        && isValidRoomCode(data.roomCode)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && isValidDifficulty(data.voteDifficulty)
+        && data.voteHidden is bool
+        && data.filledCount is int && data.filledCount >= 0 && data.filledCount <= 81
+        && data.mistakes is int && data.mistakes >= 0 && data.mistakes <= 999
+        && data.finished is bool
+        && data.finishTimeSeconds is int && data.finishTimeSeconds >= 0 && data.finishTimeSeconds <= 86400
+        && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 10000
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Rooms Collection ----
+    match /rooms/{roomCode} {
+      // Single room lookup by exact 6-char code only; no list scraping allowed.
+      allow get: if isVerified() && isValidRoomCode(roomCode);
+      allow list: if false;
+
+      // Creating a room: caller must be host, room starts in lobby with 1 player (atomic with host player doc).
+      allow create: if isVerified()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'lobby'
+        && incoming().playerCount == 1
+        && incoming().puzzle == ''
+        && incoming().solution == ''
+        && incoming().winnerUid == ''
+        && incoming().winnerName == ''
+        && incoming().winnerTimeSeconds == 0
+        && incoming().roundNumber == 1
+        && incoming().startedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid));
+
+      // Action-based update pattern with validation wrapper and immutable fields check
+      allow update: if isVerified()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().code == existing().code
+        && incoming().hostUid == existing().hostUid
+        && incoming().maxPlayers == existing().maxPlayers
+        && incoming().minPlayers == existing().minPlayers
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Join room atomically (creates caller's player doc, lobby only, max 8)
+          (
+            existing().status == 'lobby'
+            && existing().playerCount < 8
+            && incoming().playerCount == existing().playerCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
+            && !exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+          )
+          // Action 2: Leave room atomically (deletes caller's player doc)
+          || (
+            existing().playerCount > 0
+            && incoming().playerCount == existing().playerCount - 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
+            && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+          )
+          // Action 3: Host starts match (lobby -> playing, requires >= 2 players, valid 81-char board)
+          || (
+            existing().hostUid == request.auth.uid
+            && existing().status == 'lobby'
+            && existing().playerCount >= 2
+            && incoming().status == 'playing'
+            && isValidSudokuString(incoming().puzzle, true)
+            && isValidSudokuString(incoming().solution, false)
+            && incoming().winnerUid == ''
+            && incoming().winnerName == ''
+            && incoming().winnerTimeSeconds == 0
+            && incoming().startedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'selectedDifficulty', 'selectedHiddenMode', 'puzzle', 'solution',
+              'winnerUid', 'winnerName', 'winnerTimeSeconds', 'startedAt', 'updatedAt'
+            ])
+          )
+          // Action 4: First player finishes accurately and claims win (playing -> finished, locked once set)
+          || (
+            existing().status == 'playing'
+            && existing().winnerUid == ''
+            && incoming().status == 'finished'
+            && incoming().winnerUid == request.auth.uid
+            && incoming().winnerName.size() >= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'winnerUid', 'winnerName', 'winnerTimeSeconds', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid)).data.finished == true
+            && getAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid)).data.filledCount == 81
+          )
+          // Action 5: Host resets finished room back to lobby for a new round
+          || (
+            existing().hostUid == request.auth.uid
+            && existing().status == 'finished'
+            && incoming().status == 'lobby'
+            && incoming().roundNumber == existing().roundNumber + 1
+            && incoming().puzzle == ''
+            && incoming().solution == ''
+            && incoming().winnerUid == ''
+            && incoming().winnerName == ''
+            && incoming().winnerTimeSeconds == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'roundNumber', 'puzzle', 'solution',
+              'winnerUid', 'winnerName', 'winnerTimeSeconds', 'updatedAt'
+            ])
+          )
+        );
+
+      // Only host may delete the room when alone / emptying out
+      allow delete: if isVerified()
+        && isValidRoomCode(roomCode)
+        && existing().hostUid == request.auth.uid
+        && existing().playerCount <= 1;
+
+      // ---- Players Subcollection ----
+      match /players/{playerUid} {
+        allow get: if isVerified()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerUid)
+          && roomExists(roomCode)
+          && (playerUid == request.auth.uid || isRoomMember(roomCode));
+
+        allow list: if isVerified()
+          && isValidRoomCode(roomCode)
+          && roomExists(roomCode)
+          && isRoomMember(roomCode);
+
+        // Player can only create their own doc atomically with room creation or join
+        allow create: if isVerified()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerUid)
+          && playerUid == request.auth.uid
+          && isValidRoomPlayer(incoming(), roomCode, playerUid)
+          && incoming().finished == false
+          && incoming().finishTimeSeconds == 0
+          && incoming().filledCount == 0
+          && incoming().mistakes == 0
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.playerCount <= 8
+          && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.status == 'lobby';
+
+        // Player can only update their own document
+        allow update: if isVerified()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerUid)
+          && playerUid == request.auth.uid
+          && isValidRoomPlayer(incoming(), roomCode, playerUid)
+          && incoming().uid == existing().uid
+          && incoming().roomCode == existing().roomCode
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && roomExists(roomCode)
+          && (
+            // Update nickname or votes strictly while in lobby
+            (
+              roomData(roomCode).status == 'lobby'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'voteDifficulty', 'voteHidden', 'updatedAt'])
+            )
+            // Update live progress during playing/finished, or reset for new lobby round
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'filledCount', 'mistakes', 'finished', 'finishTimeSeconds', 'roundNumber', 'updatedAt'
+              ])
+            )
+          );
+
+        // Player leaves by deleting their own doc
+        allow delete: if isVerified()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerUid)
+          && playerUid == request.auth.uid
+          && roomExists(roomCode);
+      }
+    }
+  }
+}
