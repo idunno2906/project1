@@ -40,6 +40,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   highlightMatchingDigits: true,
   mistakeLimitEnabled: true,
   hiddenMode: false,
+  hiddenCount: 0,
+  fadedNumbers: false,
 };
 
 export function loadSavedGame(): SavedGameState | null {
@@ -105,7 +107,12 @@ export function loadSettings(): GameSettings {
     const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged: GameSettings = { ...DEFAULT_SETTINGS, ...parsed };
+    if (parsed.hiddenCount === undefined) {
+      merged.hiddenCount = merged.hiddenMode ? 2 : 0;
+    }
+    merged.hiddenMode = merged.hiddenCount > 0;
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

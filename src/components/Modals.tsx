@@ -5,6 +5,7 @@ import {
   DIFFICULTY_ORDER,
   Difficulty,
   GameSettings,
+  HiddenCount,
   StatsMap,
 } from '../types/sudoku';
 import { formatTime } from '../utils/sudokuEngine';
@@ -64,6 +65,8 @@ interface VictoryModalProps {
   hintsUsed: number;
   isNewBest: boolean;
   hiddenModeUsed?: boolean;
+  hiddenCountUsed?: HiddenCount;
+  fadedNumbersUsed?: boolean;
   bestTimeSeconds: number | null;
   onNewGame: (difficulty?: Difficulty) => void;
   onViewStats: () => void;
@@ -76,10 +79,16 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   hintsUsed,
   isNewBest,
   hiddenModeUsed,
+  hiddenCountUsed,
+  fadedNumbersUsed,
   bestTimeSeconds,
   onNewGame,
   onViewStats,
 }) => {
+  const modLabels: string[] = [];
+  if (hiddenCountUsed === 4) modLabels.push('Hidden 2.0');
+  else if (hiddenCountUsed === 2 || hiddenModeUsed) modLabels.push('Hidden');
+  if (fadedNumbersUsed) modLabels.push('Faded Numbers');
   return (
     <ModalShell title="Hoàn thành xuất sắc">
       <div className="flex flex-col items-center text-center">
@@ -99,9 +108,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             Kỷ lục thời gian mới!
           </p>
         )}
-        {hiddenModeUsed && (
+        {modLabels.length > 0 && (
           <p className="mt-1 text-xs font-medium text-[#1d4ed8] dark:text-[#7cb4ff]">
-            Đã vượt qua với thử thách Chế độ ẩn.
+            Đã vượt qua thử thách: {modLabels.join(' + ')}.
           </p>
         )}
 
@@ -366,7 +375,8 @@ export const StatsModal: React.FC<StatsModalProps> = ({
               <li>Bật chế độ <strong>Ghi chú</strong> để đánh dấu các số khả thi trong từng ô trống.</li>
               <li>Bật <strong>Khóa số</strong> rồi chọn một chữ số trên bàn phím để điền nhanh nhiều ô liên tiếp.</li>
               <li>Dùng <strong>Điền nháp</strong> để tự động liệt kê các ứng viên hợp lệ cho mọi ô trống.</li>
-              <li>Bật <strong>Chế độ ẩn</strong> để luyện ghi nhớ sâu: sau mỗi lần điền số, 2 ô khác sẽ tạm ẩn đi và hiện lại ở lượt điền tiếp theo.</li>
+              <li>Bật <strong>Hidden</strong> (ẩn 2 ô) hoặc <strong>Hidden 2.0</strong> (ẩn 4 ô) để luyện trí nhớ sau mỗi lượt điền số.</li>
+              <li>Bật <strong>Faded Numbers</strong> để ẩn dòng số lượng &ldquo;còn ...&rdquo; dưới bàn phím số.</li>
               <li>Nút <strong>Gợi ý</strong> sẽ phân tích bước suy luận logic dễ nhất trước khi điền số.</li>
             </ul>
           </div>
@@ -473,10 +483,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <ModalShell title="Cài đặt trò chơi" onClose={onClose}>
       <div className="divide-y divide-transparent">
         <SettingRow
-          label="Chế độ ẩn (Ghi nhớ)"
-          description="Sau mỗi lần điền số, 2 ô ngẫu nhiên khác sẽ tạm ẩn đi. Điền tiếp ô sau để hiện lại và ẩn 2 ô mới."
-          checked={settings.hiddenMode}
-          onToggle={() => onUpdate({ hiddenMode: !settings.hiddenMode })}
+          label="Chế độ ẩn (Hidden)"
+          description="Tạm ẩn 2 ô ngẫu nhiên sau mỗi lần điền số. Chọn Hidden 2.0 (4 ô) ở màn hình chọn chế độ thêm."
+          checked={settings.hiddenCount > 0}
+          onToggle={() =>
+            onUpdate({
+              hiddenMode: settings.hiddenCount === 0,
+              hiddenCount: settings.hiddenCount === 0 ? 2 : 0,
+            })
+          }
+        />
+        <SettingRow
+          label="Faded Numbers"
+          description="Ẩn dòng số lượng còn lại (còn :...) dưới mỗi phím số từ 1 đến 9."
+          checked={settings.fadedNumbers}
+          onToggle={() => onUpdate({ fadedNumbers: !settings.fadedNumbers })}
         />
         <SettingRow
           label="Tự động kiểm tra lỗi"

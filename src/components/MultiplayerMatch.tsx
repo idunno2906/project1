@@ -153,14 +153,14 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
     lastSyncedRef.current = { filled: initialFilled, mistakes: 0 };
 
     // Sync initial filled clues count once for accurate progress bar
-    void resetPlayerForNewRound(room.code, user.uid, room.roundNumber)
+    void resetPlayerForNewRound(room.id, user.uid, room.roundNumber)
       .then(() =>
-        syncPlayerProgress(room.code, user.uid, room.roundNumber, initialFilled, 0)
+        syncPlayerProgress(room.id, user.uid, room.roundNumber, initialFilled, 0)
       )
       .catch(() => {
         // Ignore transient errors on initial sync
       });
-  }, [room.code, room.roundNumber, room.puzzle, user.uid]);
+  }, [room.id, room.roundNumber, room.puzzle, user.uid]);
 
   // Show results modal automatically once when someone wins
   useEffect(() => {
@@ -217,7 +217,7 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
     if (lastSyncedRef.current.filled === -1) return;
     lastSyncedRef.current = { filled: filledCount, mistakes };
     void syncPlayerProgress(
-      room.code,
+      room.id,
       user.uid,
       room.roundNumber,
       filledCount,
@@ -225,7 +225,7 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
     ).catch(() => {
       // Ignore transient write errors during live race
     });
-  }, [filledCount, mistakes, finishedLocally, room.code, room.roundNumber, user.uid]);
+  }, [filledCount, mistakes, finishedLocally, room.id, room.roundNumber, user.uid]);
 
   const isCellHidden = useCallback(
     (pos: CellPos) => hiddenCells.some((p) => p.row === pos.row && p.col === pos.col),
@@ -339,7 +339,7 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
 
           const displayName = myPlayer?.name || user.displayName || 'Người chơi';
           void submitPlayerFinish(
-            room.code,
+            room.id,
             user,
             displayName,
             room.roundNumber,
@@ -403,7 +403,7 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
       mistakes,
       myPlayer?.name,
       user,
-      room.code,
+      room.id,
       room.roundNumber,
       room.status,
       room.winnerUid,
@@ -589,7 +589,7 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
     if (!isHost || room.status !== 'finished') return;
     setResettingLobby(true);
     try {
-      await resetRoomToLobby(room.code, room.roundNumber);
+      await resetRoomToLobby(room.id, room.roundNumber);
     } catch {
       showNotice('Không thể quay lại sảnh lúc này.');
     } finally {
@@ -705,8 +705,8 @@ export const MultiplayerMatch: React.FC<MultiplayerMatchProps> = ({
                 alt="Logo project1"
                 className="w-7 h-7 rounded bg-white p-[1px] border border-[#dce2ec] dark:border-transparent object-contain"
               />
-              <span className="font-display text-lg font-bold tracking-tight">
-                Phòng {room.code}
+              <span className="font-display text-lg font-bold tracking-tight truncate max-w-[200px] sm:max-w-xs">
+                {room.name}
               </span>
             </div>
           </div>

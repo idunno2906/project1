@@ -105,7 +105,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               className="w-full inline-flex items-center justify-center gap-2.5 h-12 px-6 text-[15px] font-semibold text-white bg-[#1d4ed8] hover:bg-[#1e40af] dark:bg-[#2563eb] dark:hover:bg-[#3b82f6] rounded-md shadow-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#1d4ed8]"
             >
               <Play className="w-[18px] h-[18px] fill-current" />
-              <span>{savedGameSummary ? 'Tiếp tục chơi' : 'Chơi ngay'}</span>
+              <span>Chơi ngay</span>
             </button>
 
             <button

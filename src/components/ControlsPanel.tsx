@@ -11,7 +11,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { HintInfo } from '../types/sudoku';
+import { HiddenCount, HintInfo } from '../types/sudoku';
 
 interface ControlsPanelProps {
   notesMode: boolean;
@@ -38,6 +38,8 @@ interface ControlsPanelProps {
   onOpenSettings: () => void;
   lockModeEnabled: boolean;
   hiddenMode: boolean;
+  hiddenCount?: HiddenCount;
+  fadedNumbers?: boolean;
   competitiveMode?: boolean;
 }
 
@@ -66,9 +68,13 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
   onOpenSettings,
   lockModeEnabled,
   hiddenMode,
+  hiddenCount,
+  fadedNumbers = false,
   competitiveMode = false,
 }) => {
   const activePadDigit = lockedDigit ?? selectedDigit;
+  const effectiveHiddenCount: HiddenCount =
+    hiddenCount !== undefined ? hiddenCount : hiddenMode ? 2 : 0;
 
   return (
     <div className="flex flex-col gap-4 w-full lg:w-[320px] shrink-0">
@@ -152,7 +158,7 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
       >
         {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => {
           const left = remainingCounts[num] ?? 0;
-          const isCompleted = left === 0;
+          const isCompleted = !fadedNumbers && left === 0;
           const isActive = lockModeEnabled && lockedDigit === num;
           const isSameSelected = !lockModeEnabled && activePadDigit === num;
 
@@ -162,7 +168,7 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
               type="button"
               onClick={() => onNumberPress(num)}
               disabled={isPaused || (isCompleted && !notesMode && !isActive)}
-              aria-label={`Số ${num}, còn ${left} ô`}
+              aria-label={fadedNumbers ? `Số ${num}` : `Số ${num}, còn ${left} ô`}
               className={[
                 'flex flex-col items-center justify-center rounded-md border transition-all duration-100 select-none',
                 'h-[52px] sm:h-[58px] lg:h-[72px] cursor-pointer',
@@ -180,18 +186,20 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
               <span className="font-mono tabular-nums text-[22px] sm:text-[26px] lg:text-[30px] leading-none font-medium">
                 {num}
               </span>
-              <span
-                className={[
-                  'mt-1 text-[10px] sm:text-[11px] leading-none tabular-nums font-medium',
-                  isActive
-                    ? 'text-blue-100'
-                    : isCompleted
-                    ? 'text-[#9aa5b5] dark:text-[#475569]'
-                    : 'text-[#64748b] dark:text-[#94a3b8]',
-                ].join(' ')}
-              >
-                {isCompleted ? 'Xong' : `còn ${left}`}
-              </span>
+              {!fadedNumbers && (
+                <span
+                  className={[
+                    'mt-1 text-[10px] sm:text-[11px] leading-none tabular-nums font-medium',
+                    isActive
+                      ? 'text-blue-100'
+                      : isCompleted
+                      ? 'text-[#9aa5b5] dark:text-[#475569]'
+                      : 'text-[#64748b] dark:text-[#94a3b8]',
+                  ].join(' ')}
+                >
+                  {isCompleted ? 'Xong' : `còn ${left}`}
+                </span>
+              )}
             </button>
           );
         })}
@@ -203,27 +211,29 @@ export const ControlsPanel: React.FC<ControlsPanelProps> = ({
           type="button"
           onClick={onToggleHiddenMode}
           disabled={isPaused || competitiveMode}
-          aria-pressed={hiddenMode}
+          aria-pressed={effectiveHiddenCount > 0}
           title={
             competitiveMode
               ? 'Chế độ ẩn được khóa theo kết quả bình chọn của phòng'
-              : 'Sau mỗi lần điền số, tạm ẩn 2 ô ngẫu nhiên để thử thách trí nhớ'
+              : 'Bấm để chuyển: Tắt → Hidden (2 ô) → Hidden 2.0 (4 ô)'
           }
           className={[
             'inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]',
-            hiddenMode
+            effectiveHiddenCount > 0
               ? 'bg-[#1e293b] dark:bg-[#e2e8f0] border-[#1e293b] dark:border-[#e2e8f0] text-white dark:text-[#0f172a]'
               : 'border-[#dce2ec] dark:border-[#2a3444] bg-white dark:bg-[#161d27] text-[#334155] dark:text-[#cbd5e1] hover:bg-[#f1f5fa] dark:hover:bg-[#1f2937]',
           ].join(' ')}
         >
           <EyeOff className="w-3.5 h-3.5" />
           {competitiveMode
-            ? hiddenMode
+            ? effectiveHiddenCount > 0
               ? 'Ẩn: Theo vote (Bật)'
               : 'Ẩn: Theo vote (Tắt)'
-            : hiddenMode
-            ? 'Chế độ ẩn: Bật'
+            : effectiveHiddenCount === 4
+            ? 'Hidden 2.0 (4 ô)'
+            : effectiveHiddenCount === 2
+            ? 'Hidden (2 ô)'
             : 'Chế độ ẩn'}
         </button>
 

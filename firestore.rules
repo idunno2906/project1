@@ -29,8 +29,12 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isValidRoomCode(code) {
-      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPinCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[0-9]{6}$');
     }
 
     function isValidDifficulty(diff) {
@@ -43,34 +47,39 @@ service cloud.firestore {
       );
     }
 
-    function roomExists(roomCode) {
-      return exists(/databases/$(database)/documents/rooms/$(roomCode));
+    function roomExists(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId));
     }
 
-    function roomData(roomCode) {
-      return get(/databases/$(database)/documents/rooms/$(roomCode)).data;
+    function roomData(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId)).data;
     }
 
-    function isRoomMember(roomCode) {
-      return isVerified() && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid));
+    function isRoomMember(roomId) {
+      return isVerified() && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid));
     }
 
-    function isValidRoom(data, roomCode) {
+    function isValidRoom(data, roomId) {
       return data.keys().hasAll([
-          'code', 'hostUid', 'status', 'maxPlayers', 'minPlayers', 'playerCount',
-          'selectedDifficulty', 'selectedHiddenMode', 'puzzle', 'solution',
-          'winnerUid', 'winnerName', 'winnerTimeSeconds', 'roundNumber',
+          'id', 'name', 'visibility', 'hostUid', 'hostName', 'status',
+          'maxPlayers', 'minPlayers', 'playerCount', 'selectedDifficulty',
+          'selectedHiddenMode', 'puzzle', 'solution', 'winnerUid',
+          'winnerName', 'winnerTimeSeconds', 'roundNumber',
           'startedAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'code', 'hostUid', 'status', 'maxPlayers', 'minPlayers', 'playerCount',
-          'selectedDifficulty', 'selectedHiddenMode', 'puzzle', 'solution',
-          'winnerUid', 'winnerName', 'winnerTimeSeconds', 'roundNumber',
+          'id', 'name', 'visibility', 'hostUid', 'hostName', 'status',
+          'maxPlayers', 'minPlayers', 'playerCount', 'selectedDifficulty',
+          'selectedHiddenMode', 'puzzle', 'solution', 'winnerUid',
+          'winnerName', 'winnerTimeSeconds', 'roundNumber',
           'startedAt', 'createdAt', 'updatedAt'
         ])
-        && data.code == roomCode
-        && isValidRoomCode(data.code)
+        && data.id == roomId
+        && isValidRoomId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 32
+        && data.visibility in ['public', 'private']
         && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 24
         && data.status in ['lobby', 'playing', 'finished']
         && data.maxPlayers == 8
         && data.minPlayers == 2
@@ -88,22 +97,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidRoomPlayer(data, roomCode, playerUid) {
+    function isValidRoomPlayer(data, roomId, playerUid) {
       return data.keys().hasAll([
-          'uid', 'roomCode', 'name', 'voteDifficulty', 'voteHidden',
+          'uid', 'roomId', 'name', 'joinCode', 'voteDifficulty', 'voteHidden',
           'filledCount', 'mistakes', 'finished', 'finishTimeSeconds',
           'roundNumber', 'joinedAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'roomCode', 'name', 'voteDifficulty', 'voteHidden',
+          'uid', 'roomId', 'name', 'joinCode', 'voteDifficulty', 'voteHidden',
           'filledCount', 'mistakes', 'finished', 'finishTimeSeconds',
           'roundNumber', 'joinedAt', 'updatedAt'
         ])
         && data.uid == playerUid
         && isValidId(data.uid)
-        && data.roomCode == roomCode
-        && isValidRoomCode(data.roomCode)
+        && data.roomId == roomId
+        && isValidRoomId(data.roomId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && data.joinCode is string && (data.joinCode == '' || isValidPinCode(data.joinCode))
         && isValidDifficulty(data.voteDifficulty)
         && data.voteHidden is bool
         && data.filledCount is int && data.filledCount >= 0 && data.filledCount <= 81
@@ -116,15 +126,16 @@ service cloud.firestore {
     }
 
     // ---- Rooms Collection ----
-    match /rooms/{roomCode} {
-      // Single room lookup by exact 6-char code only; no list scraping allowed.
-      allow get: if isVerified() && isValidRoomCode(roomCode);
-      allow list: if false;
+    match /rooms/{roomId} {
+      // Verified players may browse open rooms (strictly capped at 50 per query).
+      // Secret 6-digit PINs are NOT stored on this document.
+      allow get: if isVerified() && isValidRoomId(roomId);
+      allow list: if isVerified() && request.query.limit <= 50;
 
-      // Creating a room: caller must be host, room starts in lobby with 1 player (atomic with host player doc).
+      // Creating a room: caller must be host, room starts in lobby with 1 player + secret doc.
       allow create: if isVerified()
-        && isValidRoomCode(roomCode)
-        && isValidRoom(incoming(), roomCode)
+        && isValidRoomId(roomId)
+        && isValidRoom(incoming(), roomId)
         && incoming().hostUid == request.auth.uid
         && incoming().status == 'lobby'
         && incoming().playerCount == 1
@@ -137,37 +148,41 @@ service cloud.firestore {
         && incoming().startedAt == request.time
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid));
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/private/access);
 
-      // Action-based update pattern with validation wrapper and immutable fields check
+      // Action-based update pattern with immutable fields check
       allow update: if isVerified()
-        && isValidRoomCode(roomCode)
-        && isValidRoom(incoming(), roomCode)
-        && incoming().code == existing().code
+        && isValidRoomId(roomId)
+        && isValidRoom(incoming(), roomId)
+        && incoming().id == existing().id
+        && incoming().name == existing().name
+        && incoming().visibility == existing().visibility
         && incoming().hostUid == existing().hostUid
+        && incoming().hostName == existing().hostName
         && incoming().maxPlayers == existing().maxPlayers
         && incoming().minPlayers == existing().minPlayers
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Join room atomically (creates caller's player doc, lobby only, max 8)
+          // Action 1: Join room atomically (lobby only, max 8)
           (
             existing().status == 'lobby'
             && existing().playerCount < 8
             && incoming().playerCount == existing().playerCount + 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
-            && !exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
-            && existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+            && !exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
           )
           // Action 2: Leave room atomically (deletes caller's player doc)
           || (
             existing().playerCount > 0
             && incoming().playerCount == existing().playerCount - 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
-            && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
-            && !existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
+            && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
           )
-          // Action 3: Host starts match (lobby -> playing, requires >= 2 players, valid 81-char board)
+          // Action 3: Host starts match (lobby -> playing, requires >= 2 players)
           || (
             existing().hostUid == request.auth.uid
             && existing().status == 'lobby'
@@ -184,7 +199,7 @@ service cloud.firestore {
               'winnerUid', 'winnerName', 'winnerTimeSeconds', 'startedAt', 'updatedAt'
             ])
           )
-          // Action 4: First player finishes accurately and claims win (playing -> finished, locked once set)
+          // Action 4: First player finishes accurately and claims win (playing -> finished)
           || (
             existing().status == 'playing'
             && existing().winnerUid == ''
@@ -194,9 +209,9 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'winnerUid', 'winnerName', 'winnerTimeSeconds', 'updatedAt'
             ])
-            && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid))
-            && getAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid)).data.finished == true
-            && getAfter(/databases/$(database)/documents/rooms/$(roomCode)/players/$(request.auth.uid)).data.filledCount == 81
+            && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid)).data.finished == true
+            && getAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid)).data.filledCount == 81
           )
           // Action 5: Host resets finished room back to lobby for a new round
           || (
@@ -216,59 +231,65 @@ service cloud.firestore {
           )
         );
 
-      // Only host may delete the room when alone / emptying out
+      // Only host may delete the room when alone
       allow delete: if isVerified()
-        && isValidRoomCode(roomCode)
+        && isValidRoomId(roomId)
         && existing().hostUid == request.auth.uid
         && existing().playerCount <= 1;
 
       // ---- Players Subcollection ----
       match /players/{playerUid} {
         allow get: if isVerified()
-          && isValidRoomCode(roomCode)
+          && isValidRoomId(roomId)
           && isValidId(playerUid)
-          && roomExists(roomCode)
-          && (playerUid == request.auth.uid || isRoomMember(roomCode));
+          && roomExists(roomId)
+          && (playerUid == request.auth.uid || isRoomMember(roomId));
 
         allow list: if isVerified()
-          && isValidRoomCode(roomCode)
-          && roomExists(roomCode)
-          && isRoomMember(roomCode);
+          && isValidRoomId(roomId)
+          && roomExists(roomId)
+          && isRoomMember(roomId);
 
-        // Player can only create their own doc atomically with room creation or join
+        // Player creates their own doc atomically; private rooms REQUIRE matching 6-digit PIN gate doc.
         allow create: if isVerified()
-          && isValidRoomCode(roomCode)
+          && isValidRoomId(roomId)
           && isValidId(playerUid)
           && playerUid == request.auth.uid
-          && isValidRoomPlayer(incoming(), roomCode, playerUid)
+          && isValidRoomPlayer(incoming(), roomId, playerUid)
           && incoming().finished == false
           && incoming().finishTimeSeconds == 0
           && incoming().filledCount == 0
           && incoming().mistakes == 0
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
-          && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.playerCount <= 8
-          && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.status == 'lobby';
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount <= 8
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'lobby'
+          && (
+            getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid
+            || getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+            || (
+              isValidPinCode(incoming().joinCode)
+              && exists(/databases/$(database)/documents/rooms/$(roomId)/access/$(incoming().joinCode))
+            )
+          );
 
-        // Player can only update their own document
         allow update: if isVerified()
-          && isValidRoomCode(roomCode)
+          && isValidRoomId(roomId)
           && isValidId(playerUid)
           && playerUid == request.auth.uid
-          && isValidRoomPlayer(incoming(), roomCode, playerUid)
+          && isValidRoomPlayer(incoming(), roomId, playerUid)
           && incoming().uid == existing().uid
-          && incoming().roomCode == existing().roomCode
+          && incoming().roomId == existing().roomId
+          && incoming().joinCode == existing().joinCode
           && incoming().joinedAt == existing().joinedAt
           && incoming().updatedAt == request.time
-          && roomExists(roomCode)
+          && roomExists(roomId)
           && (
-            // Update nickname or votes strictly while in lobby
             (
-              roomData(roomCode).status == 'lobby'
+              roomData(roomId).status == 'lobby'
               && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'voteDifficulty', 'voteHidden', 'updatedAt'])
             )
-            // Update live progress during playing/finished, or reset for new lobby round
             || (
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'filledCount', 'mistakes', 'finished', 'finishTimeSeconds', 'roundNumber', 'updatedAt'
@@ -276,12 +297,70 @@ service cloud.firestore {
             )
           );
 
-        // Player leaves by deleting their own doc
         allow delete: if isVerified()
-          && isValidRoomCode(roomCode)
+          && isValidRoomId(roomId)
           && isValidId(playerUid)
           && playerUid == request.auth.uid
-          && roomExists(roomCode);
+          && roomExists(roomId);
+      }
+
+      // ---- Private Room Code Doc (members only) ----
+      match /private/{docId} {
+        allow get: if isVerified()
+          && isValidRoomId(roomId)
+          && docId == 'access'
+          && isRoomMember(roomId);
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidRoomId(roomId)
+          && docId == 'access'
+          && incoming().keys().hasAll(['roomId', 'code', 'hostUid', 'createdAt'])
+          && incoming().keys().hasOnly(['roomId', 'code', 'hostUid', 'createdAt'])
+          && incoming().roomId == roomId
+          && isValidPinCode(incoming().code)
+          && incoming().hostUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidRoomId(roomId)
+          && docId == 'access'
+          && roomExists(roomId)
+          && roomData(roomId).hostUid == request.auth.uid
+          && roomData(roomId).playerCount <= 1;
+      }
+
+      // ---- Non-listable PIN Gate Doc (keyed by 6-digit PIN) ----
+      match /access/{joinCode} {
+        allow get: if isVerified()
+          && isValidRoomId(roomId)
+          && isValidPinCode(joinCode)
+          && roomExists(roomId);
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidRoomId(roomId)
+          && isValidPinCode(joinCode)
+          && incoming().keys().hasAll(['roomId', 'hostUid', 'createdAt'])
+          && incoming().keys().hasOnly(['roomId', 'hostUid', 'createdAt'])
+          && incoming().roomId == roomId
+          && incoming().hostUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidRoomId(roomId)
+          && isValidPinCode(joinCode)
+          && roomExists(roomId)
+          && roomData(roomId).hostUid == request.auth.uid
+          && roomData(roomId).playerCount <= 1;
       }
     }
   }

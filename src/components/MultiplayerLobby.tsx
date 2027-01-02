@@ -6,29 +6,37 @@ import {
   Copy,
   Crown,
   EyeOff,
+  Globe,
+  Lock,
   LogOut,
   Play,
   Plus,
+  Search,
   Users,
+  X,
 } from 'lucide-react';
 import { signInWithGoogle, signOutGoogle } from '../lib/firebase';
 import {
   createRoom,
   joinRoom,
-  normalizeRoomCode,
+  normalizePinCode,
   sanitizeNickname,
+  sanitizeRoomName,
   startMatch,
+  subscribeToOpenRooms,
   tallyDifficultyVotes,
   tallyHiddenVotes,
   updatePlayerVote,
 } from '../services/multiplayerService';
 import {
   MAX_NICKNAME_LENGTH,
+  MAX_ROOM_NAME_LENGTH,
   MAX_ROOM_PLAYERS,
   MIN_ROOM_PLAYERS,
   ROOM_CODE_LENGTH,
   RoomDoc,
   RoomPlayerDoc,
+  RoomVisibility,
 } from '../types/multiplayer';
 import { DIFFICULTIES, DIFFICULTY_ORDER, Difficulty } from '../types/sudoku';
 
@@ -36,15 +44,18 @@ interface MultiplayerLobbyProps {
   user: User | null;
   authLoading: boolean;
   room: RoomDoc | null;
+  roomPinCode: string | null;
   players: RoomPlayerDoc[];
-  activeRoomCode: string | null;
+  activeRoomId: string | null;
   roomError: string | null;
   defaultDifficulty: Difficulty;
   defaultHiddenMode: boolean;
-  onEnterRoom: (roomCode: string) => void;
+  onEnterRoom: (roomId: string, pinCode?: string | null) => void;
   onLeaveRoom: () => void;
   onBackToTitle: () => void;
 }
+
+type LobbyView = 'menu' | 'create' | 'browse';
 
 const NICKNAME_STORAGE_KEY = 'project1_mp_nickname_v1';
 
@@ -68,8 +79,9 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   user,
   authLoading,
   room,
+  roomPinCode,
   players,
-  activeRoomCode,
+  activeRoomId,
   roomError,
   defaultDifficulty,
   defaultHiddenMode,
@@ -77,8 +89,19 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onLeaveRoom,
   onBackToTitle,
 }) => {
+  const [view, setView] = useState<LobbyView>('menu');
   const [nickname, setNickname] = useState<string>(() => loadSavedNickname());
-  const [joinCode, setJoinCode] = useState<string>('');
+  const [roomNameInput, setRoomNameInput] = useState<string>('');
+  const [roomVisibility, setRoomVisibility] = useState<RoomVisibility>('public');
+
+  const [openRooms, setOpenRooms] = useState<RoomDoc[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState<boolean>(false);
+  const [visibilityFilter, setVisibilityFilter] = useState<'all' | RoomVisibility>('all');
+
+  const [pinModalRoom, setPinModalRoom] = useState<RoomDoc | null>(null);
+  const [pinInput, setPinInput] = useState<string>('');
+  const [pinError, setPinError] = useState<string | null>(null);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
@@ -93,6 +116,31 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
       saveNickname(candidate);
     }
   }, [user, nickname]);
+
+  // Subscribe to open rooms while in the Find Room browser
+  useEffect(() => {
+    if (!user || activeRoomId || view !== 'browse') {
+      return;
+    }
+    setRoomsLoading(true);
+    setLocalError(null);
+    const unsub = subscribeToOpenRooms(
+      (list) => {
+        setOpenRooms(list);
+        setRoomsLoading(false);
+      },
+      () => {
+        setRoomsLoading(false);
+        setLocalError('Không thể tải danh sách phòng lúc này. Vui lòng thử lại.');
+      }
+    );
+    return () => unsub();
+  }, [user, activeRoomId, view]);
+
+  const filteredRooms = useMemo(() => {
+    if (visibilityFilter === 'all') return openRooms;
+    return openRooms.filter((r) => r.visibility === visibilityFilter);
+  }, [openRooms, visibilityFilter]);
 
   const myPlayer = useMemo(
     () => (user ? players.find((p) => p.uid === user.uid) ?? null : null),
@@ -123,10 +171,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   };
 
   const handleSignOut = async () => {
-    if (activeRoomCode) {
+    if (activeRoomId) {
       onLeaveRoom();
     }
     setLocalError(null);
+    setView('menu');
     try {
       await signOutGoogle();
     } catch {
@@ -134,16 +183,26 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     }
   };
 
-  const handleCreateRoom = async () => {
+  const handleCreateRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!user) return;
     setLocalError(null);
     setBusyAction('create');
-    const safe = sanitizeNickname(nickname, user.displayName || 'Chủ phòng');
-    setNickname(safe);
-    saveNickname(safe);
+    const safeNick = sanitizeNickname(nickname, user.displayName || 'Chủ phòng');
+    const safeRoom = sanitizeRoomName(roomNameInput, `Phòng của ${safeNick}`);
+    setNickname(safeNick);
+    saveNickname(safeNick);
     try {
-      const code = await createRoom(user, safe, defaultDifficulty, defaultHiddenMode);
-      onEnterRoom(code);
+      const { roomId, pinCode } = await createRoom(
+        user,
+        safeNick,
+        safeRoom,
+        roomVisibility,
+        defaultDifficulty,
+        defaultHiddenMode
+      );
+      setRoomNameInput('');
+      onEnterRoom(roomId, pinCode);
     } catch {
       setLocalError('Không thể tạo phòng mới. Vui lòng kiểm tra kết nối và thử lại.');
     } finally {
@@ -151,54 +210,86 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     }
   };
 
-  const handleJoinRoom = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performJoin = async (targetRoom: RoomDoc, pinCode: string) => {
     if (!user) return;
+    const safeNick = sanitizeNickname(nickname, user.displayName || 'Người chơi');
+    setNickname(safeNick);
+    saveNickname(safeNick);
+    setBusyAction(`join-${targetRoom.id}`);
     setLocalError(null);
-    const normalized = normalizeRoomCode(joinCode);
-    if (normalized.length !== ROOM_CODE_LENGTH) {
-      setLocalError(`Mã phòng cần đúng ${ROOM_CODE_LENGTH} ký tự (chữ và số).`);
-      return;
-    }
+    setPinError(null);
 
-    setBusyAction('join');
-    const safe = sanitizeNickname(nickname, user.displayName || 'Người chơi');
-    setNickname(safe);
-    saveNickname(safe);
     try {
       const res = await joinRoom(
         user,
-        normalized,
-        safe,
+        targetRoom.id,
+        safeNick,
+        pinCode,
         defaultDifficulty,
         defaultHiddenMode
       );
       if (res.ok) {
-        onEnterRoom(res.roomCode);
+        setPinModalRoom(null);
+        setPinInput('');
+        onEnterRoom(res.roomId, targetRoom.visibility === 'private' ? pinCode : null);
       } else if (res.reason === 'invalid_code') {
-        setLocalError(`Mã phòng cần đúng ${ROOM_CODE_LENGTH} ký tự.`);
+        setPinError(`Vui lòng nhập đủ ${ROOM_CODE_LENGTH} chữ số.`);
+      } else if (res.reason === 'wrong_code') {
+        setPinError('Mã 6 số không đúng. Vui lòng kiểm tra và thử lại.');
       } else if (res.reason === 'not_found') {
-        setLocalError('Không tìm thấy phòng với mã này. Hãy kiểm tra lại mã.');
+        setPinModalRoom(null);
+        setLocalError('Phòng này đã đóng hoặc không còn tồn tại.');
       } else if (res.reason === 'full') {
+        setPinModalRoom(null);
         setLocalError(`Phòng đã đầy (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS} người chơi).`);
       } else if (res.reason === 'already_started') {
-        setLocalError('Phòng này đang thi đấu, không thể tham gia giữa trận.');
+        setPinModalRoom(null);
+        setLocalError('Phòng này đã bắt đầu thi đấu.');
       }
     } catch {
-      setLocalError('Không thể tham gia phòng lúc này. Vui lòng thử lại.');
+      if (targetRoom.visibility === 'private') {
+        setPinError('Không thể vào phòng lúc này. Vui lòng thử lại.');
+      } else {
+        setLocalError('Không thể vào phòng lúc này. Vui lòng thử lại.');
+      }
     } finally {
       setBusyAction(null);
     }
   };
 
+  const handleRoomCardClick = (targetRoom: RoomDoc) => {
+    if (targetRoom.playerCount >= MAX_ROOM_PLAYERS && targetRoom.hostUid !== user?.uid) {
+      setLocalError(`Phòng "${targetRoom.name}" đã đầy (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS}).`);
+      return;
+    }
+    if (targetRoom.visibility === 'private') {
+      setPinError(null);
+      setPinInput('');
+      setPinModalRoom(targetRoom);
+      return;
+    }
+    void performJoin(targetRoom, '');
+  };
+
+  const handleSubmitPin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinModalRoom) return;
+    const clean = normalizePinCode(pinInput);
+    if (clean.length !== ROOM_CODE_LENGTH) {
+      setPinError(`Vui lòng nhập đúng ${ROOM_CODE_LENGTH} chữ số.`);
+      return;
+    }
+    void performJoin(pinModalRoom, clean);
+  };
+
   const handleCopyCode = async () => {
-    if (!room) return;
+    if (!roomPinCode) return;
     try {
-      await navigator.clipboard.writeText(room.code);
+      await navigator.clipboard.writeText(roomPinCode);
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 1800);
     } catch {
-      setLocalError('Không thể sao chép tự động, bạn có thể nhập tay mã phòng.');
+      setLocalError('Không thể sao chép tự động, bạn có thể nhìn mã 6 số bên góc phải.');
     }
   };
 
@@ -206,7 +297,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     if (!user || !room || room.status !== 'lobby') return;
     setLocalError(null);
     try {
-      await updatePlayerVote(room.code, user.uid, { voteDifficulty: diff });
+      await updatePlayerVote(room.id, user.uid, { voteDifficulty: diff });
     } catch {
       setLocalError('Không thể cập nhật bình chọn độ khó.');
     }
@@ -216,7 +307,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     if (!user || !room || room.status !== 'lobby') return;
     setLocalError(null);
     try {
-      await updatePlayerVote(room.code, user.uid, { voteHidden: enabled });
+      await updatePlayerVote(room.id, user.uid, { voteHidden: enabled });
     } catch {
       setLocalError('Không thể cập nhật bình chọn Chế độ ẩn.');
     }
@@ -228,7 +319,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     const safe = sanitizeNickname(nameDraft, user.displayName || 'Người chơi');
     setLocalError(null);
     try {
-      await updatePlayerVote(room.code, user.uid, { name: safe });
+      await updatePlayerVote(room.id, user.uid, { name: safe });
       setNickname(safe);
       saveNickname(safe);
       setEditingName(false);
@@ -242,13 +333,30 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     setLocalError(null);
     setBusyAction('start');
     try {
-      await startMatch(room.code, players);
+      await startMatch(room.id, players);
     } catch {
       setLocalError('Không thể bắt đầu trận đấu. Vui lòng thử lại.');
     } finally {
       setBusyAction(null);
     }
   };
+
+  const handleHeaderBack = () => {
+    setLocalError(null);
+    if (activeRoomId) {
+      onLeaveRoom();
+    } else if (view !== 'menu') {
+      setView('menu');
+    } else {
+      onBackToTitle();
+    }
+  };
+
+  const backLabel = activeRoomId
+    ? 'Rời phòng'
+    : view !== 'menu'
+    ? 'Quay lại'
+    : 'Trang chủ';
 
   const totalVotes = Math.max(1, players.length);
   const leadingDiffText =
@@ -272,11 +380,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={activeRoomCode ? onLeaveRoom : onBackToTitle}
+              onClick={handleHeaderBack}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-sm font-medium text-[#475569] dark:text-[#94a3b8] hover:text-[#111827] dark:hover:text-[#eef2f7] hover:bg-[#e7ecf3] dark:hover:bg-[#1c2533] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>{activeRoomCode ? 'Rời phòng' : 'Trang chủ'}</span>
+              <span>{backLabel}</span>
             </button>
 
             <span aria-hidden="true" className="hidden sm:inline text-[#cbd5e1] dark:text-[#334155]">
@@ -333,10 +441,10 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               Thi đấu trực tuyến
             </h1>
             <p className="mt-2 text-sm text-[#475569] dark:text-[#94a3b8] leading-relaxed">
-              Tạo phòng tối đa {MAX_ROOM_PLAYERS} người chơi, bình chọn độ khó &amp; Chế độ ẩn, rồi cùng đua xem ai giải xong trước.
+              Tạo phòng Public/Private (2–{MAX_ROOM_PLAYERS} người), tìm phòng đang mở, bình chọn độ khó &amp; Chế độ ẩn rồi đua xem ai giải xong trước.
             </p>
             <p className="mt-2 text-xs text-[#64748b] dark:text-[#7c8ba1]">
-              Cần đăng nhập Google để tham gia phòng đấu online. Chế độ chơi đơn ngoại tuyến không cần đăng nhập.
+              Cần đăng nhập Google để chơi online. Chế độ chơi đơn ngoại tuyến không cần đăng nhập.
             </p>
 
             <button
@@ -356,111 +464,352 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               Quay lại màn hình chính
             </button>
           </div>
-        ) : !activeRoomCode ? (
-          /* Create / Join Room Screen */
-          <div className="space-y-6 animate-modal-enter">
-            <div>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#111827] dark:text-[#f1f5f9]">
-                Sảnh nhiều người chơi
-              </h1>
-              <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94a3b8]">
-                Mỗi phòng chứa từ {MIN_ROOM_PLAYERS} đến {MAX_ROOM_PLAYERS} người chơi. Độ khó và Chế độ ẩn được chọn theo phiếu bầu cao nhất.
-              </p>
-            </div>
+        ) : !activeRoomId ? (
+          view === 'menu' ? (
+            /* Main Multiplayer Menu: Create Room or Find Room */
+            <div className="max-w-2xl mx-auto space-y-6 animate-modal-enter">
+              <div className="text-center">
+                <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#111827] dark:text-[#f1f5f9]">
+                  Nhiều người chơi
+                </h1>
+                <p className="mt-2 text-sm text-[#475569] dark:text-[#94a3b8]">
+                  Chọn tạo phòng mới hoặc tìm phòng đang mở để thi đấu cùng mọi người.
+                </p>
+              </div>
 
-            {/* Nickname Field */}
-            <div className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-5">
-              <label
-                htmlFor="mp-nickname"
-                className="block text-sm font-semibold text-[#111827] dark:text-[#eef2f7]"
-              >
-                Tên hiển thị trong phòng
-              </label>
-              <input
-                id="mp-nickname"
-                type="text"
-                maxLength={MAX_NICKNAME_LENGTH}
-                value={nickname}
-                onChange={(e) => {
-                  setNickname(e.target.value);
-                  saveNickname(e.target.value);
-                }}
-                placeholder="Nhập biệt danh của bạn..."
-                className="mt-2 w-full sm:max-w-xs h-10 px-3 text-sm rounded-md bg-[#f8fafc] dark:bg-[#0e131b] border border-[#cbd5e1] dark:border-[#334155] text-[#111827] dark:text-[#eef2f7] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
-              />
-              <p className="mt-1.5 text-xs text-[#64748b] dark:text-[#7c8ba1]">
-                Tối đa {MAX_NICKNAME_LENGTH} ký tự. Chỉ hiển thị biệt danh này cho người cùng phòng.
-              </p>
-            </div>
+              {/* Nickname Strip */}
+              <div className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <label
+                  htmlFor="mp-nickname"
+                  className="text-sm font-semibold text-[#111827] dark:text-[#eef2f7] shrink-0"
+                >
+                  Tên hiển thị của bạn
+                </label>
+                <input
+                  id="mp-nickname"
+                  type="text"
+                  maxLength={MAX_NICKNAME_LENGTH}
+                  value={nickname}
+                  onChange={(e) => {
+                    setNickname(e.target.value);
+                    saveNickname(e.target.value);
+                  }}
+                  placeholder="Nhập biệt danh..."
+                  className="w-full sm:w-64 h-10 px-3 text-sm rounded-md bg-[#f8fafc] dark:bg-[#0e131b] border border-[#cbd5e1] dark:border-[#334155] text-[#111827] dark:text-[#eef2f7] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
+                />
+              </div>
 
-            {/* Two-Column Action Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {/* Create Room */}
-              <div className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-6 flex flex-col justify-between">
-                <div>
-                  <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#eef2f7]">
-                    Tạo phòng mới
-                  </h2>
-                  <p className="mt-2 text-sm text-[#475569] dark:text-[#94a3b8] leading-relaxed">
-                    Bạn sẽ là chủ phòng và nhận một mã 6 ký tự để gửi cho bạn bè cùng tham gia bình chọn.
-                  </p>
-                </div>
+              {/* Two Primary Menu Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalError(null);
+                    setView('create');
+                  }}
+                  className="group text-left min-h-[168px] p-6 rounded-lg bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] border-t-4 border-t-[#1d4ed8] dark:border-t-[#60a5fa] hover:border-[#94a3b8] dark:hover:border-[#475569] hover:-translate-y-0.5 shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]"
+                >
+                  <div>
+                    <div className="w-10 h-10 rounded-md bg-[#e8f0fe] dark:bg-[#1b3259] text-[#1d4ed8] dark:text-[#7cb4ff] flex items-center justify-center">
+                      <Plus className="w-5 h-5" />
+                    </div>
+                    <h2 className="mt-4 font-display text-2xl font-bold text-[#111827] dark:text-[#f1f5f9]">
+                      Tạo phòng
+                    </h2>
+                    <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94a3b8] leading-relaxed">
+                      Đặt tên phòng, chọn Public hoặc Private (kèm mã 6 số ở góc phải).
+                    </p>
+                  </div>
+                  <span className="mt-4 text-xs font-semibold text-[#1d4ed8] dark:text-[#7cb4ff]">
+                    Mở thiết lập →
+                  </span>
+                </button>
 
                 <button
                   type="button"
-                  onClick={handleCreateRoom}
-                  disabled={busyAction !== null}
-                  className="mt-6 w-full h-11 inline-flex items-center justify-center gap-2 px-5 text-sm font-semibold text-white bg-[#1d4ed8] hover:bg-[#1e40af] dark:bg-[#2563eb] dark:hover:bg-[#3b82f6] rounded-md transition-colors disabled:opacity-60 cursor-pointer"
+                  onClick={() => {
+                    setLocalError(null);
+                    setView('browse');
+                  }}
+                  className="group text-left min-h-[168px] p-6 rounded-lg bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] border-t-4 border-t-emerald-600 dark:border-t-emerald-500 hover:border-[#94a3b8] dark:hover:border-[#475569] hover:-translate-y-0.5 shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>
-                    {busyAction === 'create' ? 'Đang tạo phòng...' : 'Tạo phòng mới'}
+                  <div>
+                    <div className="w-10 h-10 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <h2 className="mt-4 font-display text-2xl font-bold text-[#111827] dark:text-[#f1f5f9]">
+                      Tìm phòng
+                    </h2>
+                    <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94a3b8] leading-relaxed">
+                      Xem mọi phòng Public và Private đang mở để tham gia thi đấu ngay.
+                    </p>
+                  </div>
+                  <span className="mt-4 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                    Xem danh sách phòng →
                   </span>
                 </button>
               </div>
+            </div>
+          ) : view === 'create' ? (
+            /* Create Room Form */
+            <form
+              onSubmit={handleCreateRoom}
+              className="max-w-xl mx-auto space-y-6 animate-modal-enter"
+            >
+              <div>
+                <h1 className="font-display text-3xl font-bold text-[#111827] dark:text-[#f1f5f9]">
+                  Tạo phòng mới
+                </h1>
+                <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94a3b8]">
+                  Phòng chứa từ {MIN_ROOM_PLAYERS} đến {MAX_ROOM_PLAYERS} người. Sau khi tạo xong, mã 6 số ngẫu nhiên sẽ hiển thị ở góc phải phòng.
+                </p>
+              </div>
 
-              {/* Join Room */}
-              <form
-                onSubmit={handleJoinRoom}
-                className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-6 flex flex-col justify-between"
-              >
+              <div className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-6 space-y-5">
+                {/* Room Name */}
                 <div>
-                  <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#eef2f7]">
-                    Vào phòng bằng mã
-                  </h2>
-                  <p className="mt-2 text-sm text-[#475569] dark:text-[#94a3b8] leading-relaxed">
-                    Nhập mã phòng 6 ký tự do chủ phòng chia sẻ để tham gia.
-                  </p>
-
+                  <label
+                    htmlFor="room-name"
+                    className="block text-sm font-semibold text-[#111827] dark:text-[#eef2f7]"
+                  >
+                    Tên phòng
+                  </label>
                   <input
+                    id="room-name"
                     type="text"
-                    aria-label="Mã phòng 6 ký tự"
-                    maxLength={ROOM_CODE_LENGTH}
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                    placeholder="VD: AB7K2M"
-                    className="mt-4 w-full h-11 px-3.5 text-base font-mono tracking-[0.22em] uppercase text-center rounded-md bg-[#f8fafc] dark:bg-[#0e131b] border border-[#cbd5e1] dark:border-[#334155] text-[#111827] dark:text-[#eef2f7] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
+                    maxLength={MAX_ROOM_NAME_LENGTH}
+                    value={roomNameInput}
+                    onChange={(e) => setRoomNameInput(e.target.value)}
+                    placeholder={`VD: Phòng của ${nickname || 'bạn'}`}
+                    className="mt-2 w-full h-11 px-3.5 text-sm rounded-md bg-[#f8fafc] dark:bg-[#0e131b] border border-[#cbd5e1] dark:border-[#334155] text-[#111827] dark:text-[#eef2f7] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
                   />
+                  <p className="mt-1.5 text-xs text-[#64748b] dark:text-[#7c8ba1]">
+                    Tối đa {MAX_ROOM_NAME_LENGTH} ký tự. Để trống sẽ tự đặt theo tên của bạn.
+                  </p>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={busyAction !== null || joinCode.length < ROOM_CODE_LENGTH}
-                  className="mt-4 w-full h-11 inline-flex items-center justify-center gap-2 px-5 text-sm font-semibold text-[#111827] dark:text-[#eef2f7] bg-[#e7ecf3] dark:bg-[#1f2937] hover:bg-[#dbe3ee] dark:hover:bg-[#2a364a] rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <span>{busyAction === 'join' ? 'Đang vào phòng...' : 'Vào phòng'}</span>
-                </button>
-              </form>
+                {/* Visibility Selection: Public / Private */}
+                <div>
+                  <p className="text-sm font-semibold text-[#111827] dark:text-[#eef2f7]">
+                    Quyền vào phòng
+                  </p>
+                  <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      aria-pressed={roomVisibility === 'public'}
+                      onClick={() => setRoomVisibility('public')}
+                      className={[
+                        'p-4 rounded-md border text-left transition-colors cursor-pointer',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]',
+                        roomVisibility === 'public'
+                          ? 'bg-[#e8f0fe] dark:bg-[#1b3259] border-[#1d4ed8] dark:border-[#60a5fa]'
+                          : 'bg-[#f8fafc] dark:bg-[#121822] border-[#dce2ec] dark:border-[#2a3444] hover:border-[#94a3b8]',
+                      ].join(' ')}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#111827] dark:text-[#eef2f7]">
+                          <Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                          Public
+                        </span>
+                        {roomVisibility === 'public' && (
+                          <Check className="w-4 h-4 text-[#1d4ed8] dark:text-[#93c5fd]" />
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-xs text-[#475569] dark:text-[#94a3b8] leading-snug">
+                        Mọi người trong danh sách có thể tự vào ngay không cần mã.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-pressed={roomVisibility === 'private'}
+                      onClick={() => setRoomVisibility('private')}
+                      className={[
+                        'p-4 rounded-md border text-left transition-colors cursor-pointer',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]',
+                        roomVisibility === 'private'
+                          ? 'bg-[#e8f0fe] dark:bg-[#1b3259] border-[#1d4ed8] dark:border-[#60a5fa]'
+                          : 'bg-[#f8fafc] dark:bg-[#121822] border-[#dce2ec] dark:border-[#2a3444] hover:border-[#94a3b8]',
+                      ].join(' ')}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#111827] dark:text-[#eef2f7]">
+                          <Lock className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                          Private
+                        </span>
+                        {roomVisibility === 'private' && (
+                          <Check className="w-4 h-4 text-[#1d4ed8] dark:text-[#93c5fd]" />
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-xs text-[#475569] dark:text-[#94a3b8] leading-snug">
+                        Phòng vẫn hiện trong danh sách nhưng cần nhập đúng mã 6 số mới vào được.
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-[#e8edf4] dark:border-[#253041] flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setView('menu')}
+                    className="h-11 px-4 text-sm font-medium text-[#475569] dark:text-[#94a3b8] hover:text-[#111827] dark:hover:text-[#eef2f7] cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyAction === 'create'}
+                    className="h-11 inline-flex items-center justify-center gap-2 px-6 text-sm font-semibold text-white bg-[#1d4ed8] hover:bg-[#1e40af] dark:bg-[#2563eb] dark:hover:bg-[#3b82f6] rounded-md transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{busyAction === 'create' ? 'Đang tạo phòng...' : 'Tạo phòng'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            /* Find Room Browser (All Public + Private rooms) */
+            <div className="space-y-5 animate-modal-enter">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-3xl font-bold text-[#111827] dark:text-[#f1f5f9]">
+                    Tìm phòng
+                  </h1>
+                  <p className="mt-1 text-sm text-[#475569] dark:text-[#94a3b8] tabular-nums">
+                    Hiển thị các phòng đang chờ người chơi ({filteredRooms.length} phòng).
+                  </p>
+                </div>
+
+                {/* Simple Filter Switch */}
+                <div className="flex items-center gap-1 p-1 bg-[#e7ecf3] dark:bg-[#161d27] rounded-md self-start sm:self-auto">
+                  {(
+                    [
+                      { id: 'all', label: 'Tất cả' },
+                      { id: 'public', label: 'Public' },
+                      { id: 'private', label: 'Private' },
+                    ] as const
+                  ).map((tab) => {
+                    const active = visibilityFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setVisibilityFilter(tab.id)}
+                        className={[
+                          'px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap',
+                          active
+                            ? 'bg-white dark:bg-[#223047] text-[#1d4ed8] dark:text-[#93c5fd] shadow-xs font-semibold'
+                            : 'text-[#475569] dark:text-[#94a3b8]',
+                        ].join(' ')}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {roomsLoading ? (
+                <div className="py-16 text-center text-sm text-[#64748b] dark:text-[#94a3b8]">
+                  Đang tìm các phòng đang mở...
+                </div>
+              ) : filteredRooms.length === 0 ? (
+                <div className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-10 text-center">
+                  <p className="font-display text-lg font-semibold text-[#111827] dark:text-[#eef2f7]">
+                    Chưa có phòng nào đang mở
+                  </p>
+                  <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94a3b8]">
+                    Hãy tạo một phòng mới để bạn bè cùng tham gia thi đấu!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setView('create')}
+                    className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1d4ed8] hover:bg-[#1e40af] rounded-md transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Tạo phòng mới</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {filteredRooms.map((r) => {
+                    const isPrivate = r.visibility === 'private';
+                    const isFull = r.playerCount >= MAX_ROOM_PLAYERS;
+                    const isJoining = busyAction === `join-${r.id}`;
+
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        disabled={isFull || isJoining}
+                        onClick={() => handleRoomCardClick(r)}
+                        className={[
+                          'relative text-left min-h-[132px] p-5 rounded-lg bg-white dark:bg-[#161d27]',
+                          'border border-[#dce2ec] dark:border-[#2a3444]',
+                          'flex flex-col justify-between transition-all',
+                          isFull
+                            ? 'opacity-60 cursor-not-allowed'
+                            : 'hover:border-[#1d4ed8] dark:hover:border-[#60a5fa] hover:-translate-y-0.5 shadow-xs hover:shadow-md cursor-pointer',
+                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1d4ed8]',
+                        ].join(' ')}
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-3">
+                            <h2 className="font-display text-xl font-bold text-[#111827] dark:text-[#f1f5f9] truncate">
+                              {r.name}
+                            </h2>
+                            <span className="font-mono text-xs font-semibold text-[#475569] dark:text-[#94a3b8] tabular-nums shrink-0">
+                              {r.playerCount}/{MAX_ROOM_PLAYERS}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[#64748b] dark:text-[#94a3b8] truncate">
+                            Chủ phòng: {r.hostName}
+                          </p>
+                        </div>
+
+                        {/* Bottom Row: Visibility indicator at bottom corner */}
+                        <div className="mt-4 pt-3 border-t border-[#eef2f6] dark:border-[#222c3b] flex items-center justify-between gap-2 text-xs">
+                          <span
+                            className={[
+                              'inline-flex items-center gap-1.5 font-semibold',
+                              isPrivate
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400',
+                            ].join(' ')}
+                          >
+                            {isPrivate ? (
+                              <Lock className="w-3.5 h-3.5" />
+                            ) : (
+                              <Globe className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isPrivate ? 'Private' : 'Public'}</span>
+                          </span>
+
+                          <span className="font-medium text-[#475569] dark:text-[#cbd5e1]">
+                            {isJoining
+                              ? 'Đang vào...'
+                              : isFull
+                              ? 'Đã đầy'
+                              : isPrivate
+                              ? 'Nhập mã để vào →'
+                              : 'Vào ngay →'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
+          )
         ) : !room ? (
-          /* Room Deleted / Missing Fallback */
+          /* Connecting / Missing Room Fallback */
           <div className="max-w-md mx-auto mt-10 bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-6 text-center">
             <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#eef2f7]">
-              Đang kết nối phòng {activeRoomCode}...
+              Đang kết nối vào phòng...
             </h2>
             <p className="mt-2 text-sm text-[#475569] dark:text-[#94a3b8]">
-              Nếu phòng đã bị đóng bởi chủ phòng, bạn có thể quay lại tạo phòng mới.
+              Nếu phòng đã được chủ phòng đóng, bạn có thể quay lại danh sách phòng.
             </p>
             <button
               type="button"
@@ -471,45 +820,67 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             </button>
           </div>
         ) : (
-          /* Active Lobby & Voting View */
+          /* Active Room Lobby & Voting View */
           <div className="space-y-6 animate-modal-enter">
-            {/* Room Header Summary */}
+            {/* Room Header Summary with 6-digit PIN Code at the RIGHT CORNER */}
             <div className="bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2a3444] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-xs font-medium text-[#64748b] dark:text-[#94a3b8]">
-                  Mã phòng thi đấu
-                </p>
-                <div className="mt-1 flex items-center gap-3">
-                  <span className="font-mono text-3xl font-bold tracking-[0.18em] text-[#111827] dark:text-[#f1f5f9] tabular-nums">
-                    {room.code}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyCode}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1d4ed8] dark:text-[#7cb4ff] bg-[#e8f0fe] dark:bg-[#1b3259] hover:bg-[#dbeafe] dark:hover:bg-[#234072] rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-2xl font-bold text-[#111827] dark:text-[#f1f5f9] truncate">
+                    {room.name}
+                  </h1>
+                  <span
+                    className={[
+                      'inline-flex items-center gap-1 text-xs font-semibold',
+                      room.visibility === 'private'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-700 dark:text-emerald-400',
+                    ].join(' ')}
                   >
-                    {copiedCode ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Đã chép</span>
-                      </>
+                    {room.visibility === 'private' ? (
+                      <Lock className="w-3.5 h-3.5" />
                     ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Sao chép mã</span>
-                      </>
+                      <Globe className="w-3.5 h-3.5" />
                     )}
-                  </button>
+                    {room.visibility === 'private' ? 'Private' : 'Public'}
+                  </span>
                 </div>
+                <p className="mt-1 text-xs text-[#64748b] dark:text-[#94a3b8] tabular-nums">
+                  {players.length}/{MAX_ROOM_PLAYERS} người chơi · Tối thiểu{' '}
+                  {MIN_ROOM_PLAYERS} người để bắt đầu · Ván {room.roundNumber}
+                </p>
               </div>
 
-              <div className="flex flex-col sm:items-end gap-1 text-sm text-[#475569] dark:text-[#94a3b8] tabular-nums">
-                <span className="font-semibold text-[#111827] dark:text-[#eef2f7]">
-                  {players.length}/{MAX_ROOM_PLAYERS} người chơi
+              {/* Right Corner: Random 6-Digit Room Code */}
+              <div className="flex flex-col sm:items-end shrink-0 pl-0 sm:pl-4 sm:border-l border-[#e8edf4] dark:border-[#253041]">
+                <span className="text-[11px] font-medium text-[#64748b] dark:text-[#94a3b8]">
+                  Mã phòng (6 số)
                 </span>
-                <span className="text-xs text-[#64748b] dark:text-[#7c8ba1]">
-                  Tối thiểu {MIN_ROOM_PLAYERS} người để bắt đầu · Ván {room.roundNumber}
-                </span>
+                <div className="mt-0.5 flex items-center gap-2.5">
+                  <span className="font-mono text-2xl sm:text-3xl font-bold tracking-[0.2em] text-[#111827] dark:text-[#f1f5f9] tabular-nums">
+                    {roomPinCode ?? '------'}
+                  </span>
+                  {roomPinCode && (
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      aria-label="Sao chép mã phòng"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1d4ed8] dark:text-[#7cb4ff] bg-[#e8f0fe] dark:bg-[#1b3259] hover:bg-[#dbeafe] dark:hover:bg-[#234072] rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {copiedCode ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Đã chép</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Chép</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -766,6 +1137,96 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           </div>
         )}
       </main>
+
+      {/* Private Room 6-Digit PIN Modal */}
+      {pinModalRoom && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0f172a]/45 dark:bg-black/65 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPinModalRoom(null);
+              setPinInput('');
+              setPinError(null);
+            }
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Nhập mã vào phòng ${pinModalRoom.name}`}
+            onSubmit={handleSubmitPin}
+            className="w-full max-w-sm bg-white dark:bg-[#161d27] border border-[#dce2ec] dark:border-[#2c384a] rounded-lg shadow-2xl p-6 animate-modal-enter"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#eef2f7]">
+                  Phòng Private
+                </h2>
+                <p className="mt-1 text-xs text-[#64748b] dark:text-[#94a3b8] truncate">
+                  Nhập mã 6 số để vào phòng &ldquo;{pinModalRoom.name}&rdquo;
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => {
+                  setPinModalRoom(null);
+                  setPinInput('');
+                  setPinError(null);
+                }}
+                className="p-1 rounded-md text-[#64748b] hover:text-[#111827] dark:hover:text-[#eef2f7] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <input
+              type="text"
+              inputMode="numeric"
+              autoFocus
+              aria-label="Mã 6 số của phòng"
+              maxLength={ROOM_CODE_LENGTH}
+              value={pinInput}
+              onChange={(e) => {
+                setPinInput(normalizePinCode(e.target.value));
+                if (pinError) setPinError(null);
+              }}
+              placeholder="000000"
+              className="mt-5 w-full h-12 px-4 text-center font-mono text-2xl font-bold tracking-[0.28em] rounded-md bg-[#f8fafc] dark:bg-[#0e131b] border border-[#cbd5e1] dark:border-[#334155] text-[#111827] dark:text-[#eef2f7] focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]"
+            />
+
+            {pinError && (
+              <p role="alert" className="mt-2.5 text-xs font-medium text-[#be123c] dark:text-[#fb7185]">
+                {pinError}
+              </p>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPinModalRoom(null);
+                  setPinInput('');
+                  setPinError(null);
+                }}
+                className="h-10 px-4 text-sm font-medium text-[#475569] dark:text-[#94a3b8] hover:bg-[#f1f5f9] dark:hover:bg-[#1f2937] rounded-md cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  pinInput.length !== ROOM_CODE_LENGTH ||
+                  busyAction === `join-${pinModalRoom.id}`
+                }
+                className="h-10 px-5 text-sm font-semibold text-white bg-[#1d4ed8] hover:bg-[#1e40af] rounded-md transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {busyAction === `join-${pinModalRoom.id}` ? 'Đang kiểm tra...' : 'Vào phòng'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

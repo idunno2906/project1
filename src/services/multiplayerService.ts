@@ -6,8 +6,10 @@ import {
   increment,
   limit,
   onSnapshot,
+  query,
   serverTimestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -19,35 +21,39 @@ import {
   DifficultyVoteSummary,
   HiddenVoteSummary,
   MAX_NICKNAME_LENGTH,
+  MAX_ROOM_NAME_LENGTH,
   MAX_ROOM_PLAYERS,
   MIN_ROOM_PLAYERS,
   ROOM_CODE_LENGTH,
   RoomDoc,
   RoomPlayerDoc,
+  RoomVisibility,
 } from '../types/multiplayer';
 import { DIFFICULTY_ORDER, Difficulty, Grid } from '../types/sudoku';
 import { generatePuzzle } from '../utils/sudokuEngine';
 
-const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-export function generateRoomCode(): string {
-  let code = '';
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    code +=
-      ROOM_CODE_ALPHABET[
-        Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)
-      ];
+export function generatePinCode(): string {
+  const arr = new Uint32Array(1);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(arr);
+  } else {
+    arr[0] = Math.floor(Math.random() * 1_000_000);
   }
-  return code;
+  return String(arr[0] % 1_000_000).padStart(ROOM_CODE_LENGTH, '0');
 }
 
-export function normalizeRoomCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, ROOM_CODE_LENGTH);
+export function normalizePinCode(raw: string): string {
+  return raw.replace(/[^0-9]/g, '').slice(0, ROOM_CODE_LENGTH);
 }
 
 export function sanitizeNickname(raw: string, fallback = 'Người chơi'): string {
   const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, MAX_NICKNAME_LENGTH);
   return cleaned.length > 0 ? cleaned : fallback.slice(0, MAX_NICKNAME_LENGTH);
+}
+
+export function sanitizeRoomName(raw: string, fallback = 'Phòng Sudoku'): string {
+  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, MAX_ROOM_NAME_LENGTH);
+  return cleaned.length > 0 ? cleaned : fallback.slice(0, MAX_ROOM_NAME_LENGTH);
 }
 
 export function gridToString(grid: Grid): string {
@@ -117,100 +123,127 @@ export function resolveWinningHiddenMode(players: RoomPlayerDoc[]): boolean {
 export async function createRoom(
   user: User,
   nickname: string,
+  roomName: string,
+  visibility: RoomVisibility,
   defaultDifficulty: Difficulty = 'medium',
   defaultHidden = false
-): Promise<string> {
+): Promise<{ roomId: string; pinCode: string }> {
   const safeName = sanitizeNickname(nickname, user.displayName || 'Chủ phòng');
+  const safeRoomName = sanitizeRoomName(roomName, `Phòng của ${safeName}`);
+  const roomRef = doc(collection(db, 'rooms'));
+  const roomId = roomRef.id;
+  const pinCode = generatePinCode();
+  const roomPath = `rooms/${roomId}`;
 
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const code = generateRoomCode();
-    const roomPath = `rooms/${code}`;
-    const roomRef = doc(db, 'rooms', code);
+  try {
+    const playerRef = doc(db, 'rooms', roomId, 'players', user.uid);
+    const secretRef = doc(db, 'rooms', roomId, 'private', 'access');
+    const gateRef = doc(db, 'rooms', roomId, 'access', pinCode);
+    const batch = writeBatch(db);
 
-    try {
-      const existing = await getDoc(roomRef);
-      if (existing.exists()) continue;
+    batch.set(roomRef, {
+      id: roomId,
+      name: safeRoomName,
+      visibility,
+      hostUid: user.uid,
+      hostName: safeName,
+      status: 'lobby',
+      maxPlayers: MAX_ROOM_PLAYERS,
+      minPlayers: MIN_ROOM_PLAYERS,
+      playerCount: 1,
+      selectedDifficulty: defaultDifficulty,
+      selectedHiddenMode: defaultHidden,
+      puzzle: '',
+      solution: '',
+      winnerUid: '',
+      winnerName: '',
+      winnerTimeSeconds: 0,
+      roundNumber: 1,
+      startedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
 
-      const playerRef = doc(db, 'rooms', code, 'players', user.uid);
-      const batch = writeBatch(db);
+    batch.set(playerRef, {
+      uid: user.uid,
+      roomId,
+      name: safeName,
+      joinCode: '',
+      voteDifficulty: defaultDifficulty,
+      voteHidden: defaultHidden,
+      filledCount: 0,
+      mistakes: 0,
+      finished: false,
+      finishTimeSeconds: 0,
+      roundNumber: 1,
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
 
-      batch.set(roomRef, {
-        code,
-        hostUid: user.uid,
-        status: 'lobby',
-        maxPlayers: MAX_ROOM_PLAYERS,
-        minPlayers: MIN_ROOM_PLAYERS,
-        playerCount: 1,
-        selectedDifficulty: defaultDifficulty,
-        selectedHiddenMode: defaultHidden,
-        puzzle: '',
-        solution: '',
-        winnerUid: '',
-        winnerName: '',
-        winnerTimeSeconds: 0,
-        roundNumber: 1,
-        startedAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    batch.set(secretRef, {
+      roomId,
+      code: pinCode,
+      hostUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
 
-      batch.set(playerRef, {
-        uid: user.uid,
-        roomCode: code,
-        name: safeName,
-        voteDifficulty: defaultDifficulty,
-        voteHidden: defaultHidden,
-        filledCount: 0,
-        mistakes: 0,
-        finished: false,
-        finishTimeSeconds: 0,
-        roundNumber: 1,
-        joinedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    batch.set(gateRef, {
+      roomId,
+      hostUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
 
-      await batch.commit();
-      return code;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, roomPath);
-    }
+    await batch.commit();
+    return { roomId, pinCode };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, roomPath);
   }
-  throw new Error('Không thể tạo mã phòng mới. Vui lòng thử lại.');
+}
+
+export async function fetchRoomPinCode(roomId: string): Promise<string | null> {
+  const path = `rooms/${roomId}/private/access`;
+  try {
+    const snap = await getDoc(doc(db, 'rooms', roomId, 'private', 'access'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { code?: string };
+    return typeof data.code === 'string' ? data.code : null;
+  } catch (error) {
+    console.warn('fetchRoomPinCode notice:', path, error);
+    return null;
+  }
 }
 
 export type JoinRoomResult =
-  | { ok: true; roomCode: string }
-  | { ok: false; reason: 'invalid_code' | 'not_found' | 'full' | 'already_started' };
+  | { ok: true; roomId: string }
+  | {
+      ok: false;
+      reason: 'invalid_code' | 'wrong_code' | 'not_found' | 'full' | 'already_started';
+    };
 
 export async function joinRoom(
   user: User,
-  rawCode: string,
+  roomId: string,
   nickname: string,
+  rawPinCode = '',
   defaultDifficulty: Difficulty = 'medium',
   defaultHidden = false
 ): Promise<JoinRoomResult> {
-  const code = normalizeRoomCode(rawCode);
-  if (code.length !== ROOM_CODE_LENGTH) {
-    return { ok: false, reason: 'invalid_code' };
-  }
-
-  const roomPath = `rooms/${code}`;
-  const roomRef = doc(db, 'rooms', code);
-  const playerRef = doc(db, 'rooms', code, 'players', user.uid);
+  const roomPath = `rooms/${roomId}`;
+  const roomRef = doc(db, 'rooms', roomId);
+  const playerRef = doc(db, 'rooms', roomId, 'players', user.uid);
 
   try {
     const roomSnap = await getDoc(roomRef);
-
     if (!roomSnap.exists()) {
       return { ok: false, reason: 'not_found' };
     }
 
-    const playerSnap = await getDoc(playerRef);
     const room = roomSnap.data() as RoomDoc;
+    const playerSnap = await getDoc(playerRef);
 
     // Allow seamless rejoin if the player already belongs to this room
     if (playerSnap.exists()) {
-      return { ok: true, roomCode: code };
+      return { ok: true, roomId };
     }
 
     if (room.status !== 'lobby') {
@@ -221,13 +254,27 @@ export async function joinRoom(
       return { ok: false, reason: 'full' };
     }
 
+    let verifiedPin = '';
+    if (room.visibility === 'private') {
+      const cleanPin = normalizePinCode(rawPinCode);
+      if (cleanPin.length !== ROOM_CODE_LENGTH) {
+        return { ok: false, reason: 'invalid_code' };
+      }
+      const gateSnap = await getDoc(doc(db, 'rooms', roomId, 'access', cleanPin));
+      if (!gateSnap.exists()) {
+        return { ok: false, reason: 'wrong_code' };
+      }
+      verifiedPin = cleanPin;
+    }
+
     const safeName = sanitizeNickname(nickname, user.displayName || 'Người chơi');
     const batch = writeBatch(db);
 
     batch.set(playerRef, {
       uid: user.uid,
-      roomCode: code,
+      roomId,
       name: safeName,
+      joinCode: verifiedPin,
       voteDifficulty: defaultDifficulty,
       voteHidden: defaultHidden,
       filledCount: 0,
@@ -245,7 +292,7 @@ export async function joinRoom(
     });
 
     await batch.commit();
-    return { ok: true, roomCode: code };
+    return { ok: true, roomId };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, roomPath);
   }
@@ -253,18 +300,21 @@ export async function joinRoom(
 
 export async function leaveRoom(
   user: User,
-  roomCode: string,
-  room: RoomDoc | null
+  roomId: string,
+  room: RoomDoc | null,
+  knownPinCode?: string | null
 ): Promise<void> {
-  const code = normalizeRoomCode(roomCode);
-  const roomRef = doc(db, 'rooms', code);
-  const playerRef = doc(db, 'rooms', code, 'players', user.uid);
-  const roomPath = `rooms/${code}`;
+  const roomRef = doc(db, 'rooms', roomId);
+  const playerRef = doc(db, 'rooms', roomId, 'players', user.uid);
 
   try {
     const batch = writeBatch(db);
     batch.delete(playerRef);
     if (room && room.hostUid === user.uid && room.playerCount <= 1) {
+      batch.delete(doc(db, 'rooms', roomId, 'private', 'access'));
+      if (knownPinCode && knownPinCode.length === ROOM_CODE_LENGTH) {
+        batch.delete(doc(db, 'rooms', roomId, 'access', knownPinCode));
+      }
       batch.delete(roomRef);
     } else if (room && room.playerCount > 0) {
       batch.update(roomRef, {
@@ -274,18 +324,16 @@ export async function leaveRoom(
     }
     await batch.commit();
   } catch (error) {
-    // Swallow quietly if room was already deleted
     console.warn('leaveRoom notice:', error);
-    void roomPath;
   }
 }
 
 export async function updatePlayerVote(
-  roomCode: string,
+  roomId: string,
   uid: string,
   patch: Partial<{ name: string; voteDifficulty: Difficulty; voteHidden: boolean }>
 ): Promise<void> {
-  const path = `rooms/${roomCode}/players/${uid}`;
+  const path = `rooms/${roomId}/players/${uid}`;
   const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (patch.name !== undefined) {
     cleanPatch.name = sanitizeNickname(patch.name);
@@ -297,14 +345,14 @@ export async function updatePlayerVote(
     cleanPatch.voteHidden = patch.voteHidden;
   }
   try {
-    await updateDoc(doc(db, 'rooms', roomCode, 'players', uid), cleanPatch);
+    await updateDoc(doc(db, 'rooms', roomId, 'players', uid), cleanPatch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function startMatch(
-  roomCode: string,
+  roomId: string,
   players: RoomPlayerDoc[]
 ): Promise<void> {
   if (players.length < MIN_ROOM_PLAYERS) {
@@ -315,9 +363,9 @@ export async function startMatch(
   const chosenHiddenMode = resolveWinningHiddenMode(players);
   const { puzzle, solution } = generatePuzzle(chosenDifficulty);
 
-  const path = `rooms/${roomCode}`;
+  const path = `rooms/${roomId}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomCode), {
+    await updateDoc(doc(db, 'rooms', roomId), {
       status: 'playing',
       selectedDifficulty: chosenDifficulty,
       selectedHiddenMode: chosenHiddenMode,
@@ -335,15 +383,15 @@ export async function startMatch(
 }
 
 export async function syncPlayerProgress(
-  roomCode: string,
+  roomId: string,
   uid: string,
   roundNumber: number,
   filledCount: number,
   mistakes: number
 ): Promise<void> {
-  const path = `rooms/${roomCode}/players/${uid}`;
+  const path = `rooms/${roomId}/players/${uid}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomCode, 'players', uid), {
+    await updateDoc(doc(db, 'rooms', roomId, 'players', uid), {
       roundNumber,
       filledCount: Math.max(0, Math.min(81, filledCount)),
       mistakes: Math.max(0, Math.min(999, mistakes)),
@@ -357,7 +405,7 @@ export async function syncPlayerProgress(
 }
 
 export async function submitPlayerFinish(
-  roomCode: string,
+  roomId: string,
   user: User,
   playerName: string,
   roundNumber: number,
@@ -368,10 +416,9 @@ export async function submitPlayerFinish(
 ): Promise<boolean> {
   const safeTime = Math.max(1, Math.min(86400, Math.floor(finishTimeSeconds)));
   const safeName = sanitizeNickname(playerName, user.displayName || 'Người chơi');
-  const roomRef = doc(db, 'rooms', roomCode);
-  const playerRef = doc(db, 'rooms', roomCode, 'players', user.uid);
+  const roomRef = doc(db, 'rooms', roomId);
+  const playerRef = doc(db, 'rooms', roomId, 'players', user.uid);
 
-  // Attempt atomic win claim if no one has claimed first place yet
   if (roomStatus === 'playing' && !currentWinnerUid) {
     try {
       const batch = writeBatch(db);
@@ -393,11 +440,11 @@ export async function submitPlayerFinish(
       await batch.commit();
       return true;
     } catch {
-      // Another player likely claimed first place right before us; record finish only.
+      // Another player likely claimed first place right before us.
     }
   }
 
-  const path = `rooms/${roomCode}/players/${user.uid}`;
+  const path = `rooms/${roomId}/players/${user.uid}`;
   try {
     await updateDoc(playerRef, {
       roundNumber,
@@ -414,12 +461,12 @@ export async function submitPlayerFinish(
 }
 
 export async function resetRoomToLobby(
-  roomCode: string,
+  roomId: string,
   currentRoundNumber: number
 ): Promise<void> {
-  const path = `rooms/${roomCode}`;
+  const path = `rooms/${roomId}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomCode), {
+    await updateDoc(doc(db, 'rooms', roomId), {
       status: 'lobby',
       roundNumber: currentRoundNumber + 1,
       puzzle: '',
@@ -435,13 +482,13 @@ export async function resetRoomToLobby(
 }
 
 export async function resetPlayerForNewRound(
-  roomCode: string,
+  roomId: string,
   uid: string,
   roundNumber: number
 ): Promise<void> {
-  const path = `rooms/${roomCode}/players/${uid}`;
+  const path = `rooms/${roomId}/players/${uid}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomCode, 'players', uid), {
+    await updateDoc(doc(db, 'rooms', roomId, 'players', uid), {
       roundNumber,
       filledCount: 0,
       mistakes: 0,
@@ -454,14 +501,41 @@ export async function resetPlayerForNewRound(
   }
 }
 
+export function subscribeToOpenRooms(
+  onData: (rooms: RoomDoc[]) => void,
+  onError: (err: unknown) => void
+) {
+  const q = query(
+    collection(db, 'rooms'),
+    where('status', '==', 'lobby'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as RoomDoc);
+      list.sort((a, b) => {
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      onData(list);
+    },
+    (error) => {
+      console.error('Open rooms listener error:', error);
+      onError(error);
+    }
+  );
+}
+
 export function subscribeToRoom(
-  roomCode: string,
+  roomId: string,
   onData: (room: RoomDoc | null) => void,
   onError: (err: unknown) => void
 ) {
-  const path = `rooms/${roomCode}`;
+  const path = `rooms/${roomId}`;
   return onSnapshot(
-    doc(db, 'rooms', roomCode),
+    doc(db, 'rooms', roomId),
     (snapshot) => {
       onData(snapshot.exists() ? (snapshot.data() as RoomDoc) : null);
     },
@@ -473,13 +547,13 @@ export function subscribeToRoom(
 }
 
 export function subscribeToPlayers(
-  roomCode: string,
+  roomId: string,
   onData: (players: RoomPlayerDoc[]) => void,
   onError: (err: unknown) => void
 ) {
-  const path = `rooms/${roomCode}/players`;
+  const path = `rooms/${roomId}/players`;
   return onSnapshot(
-    collection(db, 'rooms', roomCode, 'players'),
+    collection(db, 'rooms', roomId, 'players'),
     (snapshot) => {
       const list = snapshot.docs.map((d) => d.data() as RoomPlayerDoc);
       list.sort((a, b) => {
@@ -495,5 +569,3 @@ export function subscribeToPlayers(
     }
   );
 }
-
-export { limit };

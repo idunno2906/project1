@@ -4,13 +4,18 @@ import { Difficulty } from './sudoku';
 export const MIN_ROOM_PLAYERS = 2;
 export const MAX_ROOM_PLAYERS = 8;
 export const MAX_NICKNAME_LENGTH = 24;
+export const MAX_ROOM_NAME_LENGTH = 32;
 export const ROOM_CODE_LENGTH = 6;
 
 export type RoomStatus = 'lobby' | 'playing' | 'finished';
+export type RoomVisibility = 'public' | 'private';
 
 export interface RoomDoc {
-  code: string;
+  id: string;
+  name: string;
+  visibility: RoomVisibility;
   hostUid: string;
+  hostName: string;
   status: RoomStatus;
   maxPlayers: number;
   minPlayers: number;
@@ -30,8 +35,9 @@ export interface RoomDoc {
 
 export interface RoomPlayerDoc {
   uid: string;
-  roomCode: string;
+  roomId: string;
   name: string;
+  joinCode: string;
   voteDifficulty: Difficulty;
   voteHidden: boolean;
   filledCount: number;

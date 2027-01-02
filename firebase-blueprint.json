@@ -2,15 +2,26 @@
   "entities": {
     "Room": {
       "title": "Room",
-      "description": "A real-time multiplayer Sudoku racing room supporting 2 to 8 players, voting for difficulty and Hidden Mode, and shared match state.",
+      "description": "A real-time multiplayer Sudoku racing room supporting 2 to 8 players, custom name, public/private visibility, voting for difficulty and Hidden Mode, and shared match state. Secret 6-digit join codes are NEVER stored on this listing document.",
       "type": "object",
       "properties": {
-        "code": {
+        "id": {
           "type": "string",
-          "description": "6-character uppercase room code matching the document ID.",
+          "description": "Auto-generated non-secret document ID.",
           "minLength": 6,
-          "maxLength": 6,
-          "pattern": "^[A-Z0-9]{6}$"
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Custom room display name chosen by the host.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Whether anyone can join freely (public) or a 6-digit PIN is required (private).",
+          "enum": ["public", "private"]
         },
         "hostUid": {
           "type": "string",
@@ -18,6 +29,12 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Public display nickname of the room host (no email/PII).",
+          "minLength": 1,
+          "maxLength": 24
         },
         "status": {
           "type": "string",
@@ -87,8 +104,11 @@
         }
       },
       "required": [
-        "code",
+        "id",
+        "name",
+        "visibility",
         "hostUid",
+        "hostName",
         "status",
         "maxPlayers",
         "minPlayers",
@@ -108,73 +128,28 @@
     },
     "RoomPlayer": {
       "title": "RoomPlayer",
-      "description": "A participant in a multiplayer Sudoku room, holding their display nickname (no PII/email), lobby votes, and live match progress.",
+      "description": "A participant in a multiplayer Sudoku room, holding their display nickname (no PII/email), lobby votes, join PIN proof (for private rooms), and live match progress.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "Firebase Auth UID of the player (matches document ID).",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "roomCode": {
-          "type": "string",
-          "description": "6-character uppercase room code matching parent room document ID.",
-          "minLength": 6,
-          "maxLength": 6,
-          "pattern": "^[A-Z0-9]{6}$"
-        },
-        "name": {
-          "type": "string",
-          "description": "Public game nickname chosen by the player (no email stored).",
-          "minLength": 1,
-          "maxLength": 24
-        },
-        "voteDifficulty": {
-          "type": "string",
-          "description": "Player vote for match difficulty.",
-          "enum": ["easy", "medium", "hard", "expert"]
-        },
-        "voteHidden": {
-          "type": "boolean",
-          "description": "Player vote for enabling Hidden Mode."
-        },
-        "filledCount": {
-          "type": "integer",
-          "description": "Number of correctly filled cells on the player's board (0 to 81)."
-        },
-        "mistakes": {
-          "type": "integer",
-          "description": "Number of mistakes made during the current round."
-        },
-        "finished": {
-          "type": "boolean",
-          "description": "Whether the player has accurately completed the board."
-        },
-        "finishTimeSeconds": {
-          "type": "integer",
-          "description": "Elapsed seconds when the player completed the board (0 if unfinished)."
-        },
-        "roundNumber": {
-          "type": "integer",
-          "description": "Round number this player progress belongs to."
-        },
-        "joinedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Immutable server timestamp when the player joined the room."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the last player update."
-        }
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomId": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "joinCode": { "type": "string", "maxLength": 6 },
+        "voteDifficulty": { "type": "string", "enum": ["easy", "medium", "hard", "expert"] },
+        "voteHidden": { "type": "boolean" },
+        "filledCount": { "type": "integer" },
+        "mistakes": { "type": "integer" },
+        "finished": { "type": "boolean" },
+        "finishTimeSeconds": { "type": "integer" },
+        "roundNumber": { "type": "integer" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "uid",
-        "roomCode",
+        "roomId",
         "name",
+        "joinCode",
         "voteDifficulty",
         "voteHidden",
         "filledCount",
@@ -185,16 +160,47 @@
         "joinedAt",
         "updatedAt"
       ]
+    },
+    "RoomSecret": {
+      "title": "RoomSecret",
+      "description": "Stores the 6-digit numeric room code readable ONLY by room members.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "code": { "type": "string", "pattern": "^[0-9]{6}$" },
+        "hostUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "code", "hostUid", "createdAt"]
+    },
+    "RoomAccessGate": {
+      "title": "RoomAccessGate",
+      "description": "Non-listable lookup doc keyed by the 6-digit numeric PIN so Firestore Rules verify private room access atomically.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "hostUid", "createdAt"]
     }
   },
   "firestore": {
-    "/rooms/{roomCode}": {
+    "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/Room" },
-      "description": "Multiplayer game room documents keyed by 6-character uppercase room codes. List queries are forbidden to prevent room scraping."
+      "description": "Multiplayer room lobby listing documents (limit <= 50). Contains NO secret join codes."
     },
-    "/rooms/{roomCode}/players/{playerUid}": {
+    "/rooms/{roomId}/players/{playerUid}": {
       "schema": { "$ref": "#/entities/RoomPlayer" },
-      "description": "Player subcollection for each room, containing nickname, difficulty/hidden votes, and live match progress."
+      "description": "Member-only player list for each room."
+    },
+    "/rooms/{roomId}/private/access": {
+      "schema": { "$ref": "#/entities/RoomSecret" },
+      "description": "Holds the 6-digit numeric room code, readable strictly by room members."
+    },
+    "/rooms/{roomId}/access/{joinCode}": {
+      "schema": { "$ref": "#/entities/RoomAccessGate" },
+      "description": "Keyed by the 6-digit numeric room PIN. List is forbidden; exact get verifies private room PIN."
     }
   }
 }

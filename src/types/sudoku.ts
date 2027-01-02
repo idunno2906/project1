@@ -77,6 +77,8 @@ export interface DifficultyStats {
 
 export type StatsMap = Record<Difficulty, DifficultyStats>;
 
+export type HiddenCount = 0 | 2 | 4;
+
 export interface GameSettings {
   theme: 'light' | 'dark';
   soundEnabled: boolean;
@@ -85,6 +87,8 @@ export interface GameSettings {
   highlightMatchingDigits: boolean;
   mistakeLimitEnabled: boolean;
   hiddenMode: boolean;
+  hiddenCount: HiddenCount;
+  fadedNumbers: boolean;
 }
 
 export interface SavedGameState {
@@ -101,5 +105,7 @@ export interface SavedGameState {
   unlimitedContinuation: boolean;
   hiddenCells?: CellPos[];
   hiddenModeUsed?: boolean;
+  hiddenCountUsed?: HiddenCount;
+  fadedNumbersUsed?: boolean;
   savedAt: number;
 }

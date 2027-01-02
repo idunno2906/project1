@@ -24,10 +24,12 @@ import {
 import { MultiplayerLobby } from './components/MultiplayerLobby';
 import { MultiplayerMatch } from './components/MultiplayerMatch';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { PreGameSetup } from './components/PreGameSetup';
 import { SudokuBoard } from './components/SudokuBoard';
 import { TitleScreen } from './components/TitleScreen';
 import { auth, testConnection } from './lib/firebase';
 import {
+  fetchRoomPinCode,
   leaveRoom,
   resetPlayerForNewRound,
   subscribeToPlayers,
@@ -42,6 +44,7 @@ import {
   GameSettings,
   GameStatus,
   Grid,
+  HiddenCount,
   HintInfo,
   HistoryEntry,
   NotesGrid,
@@ -80,7 +83,7 @@ import {
 const DEFAULT_MAX_MISTAKES = 3;
 const MAX_HISTORY = 120;
 
-type AppScreen = 'TITLE' | 'SINGLE' | 'MULTI_LOBBY' | 'MULTI_MATCH';
+type AppScreen = 'TITLE' | 'PRE_GAME' | 'SINGLE' | 'MULTI_LOBBY' | 'MULTI_MATCH';
 
 interface InitialBundle {
   difficulty: Difficulty;
@@ -96,6 +99,8 @@ interface InitialBundle {
   unlimitedContinuation: boolean;
   hiddenCells: CellPos[];
   hiddenModeUsed: boolean;
+  hiddenCountUsed: HiddenCount;
+  fadedNumbersUsed: boolean;
   stats: StatsMap;
   settings: GameSettings;
 }
@@ -118,8 +123,10 @@ function buildInitialBundle(): InitialBundle {
       hintsUsed: saved.hintsUsed || 0,
       status: saved.status === 'PAUSED' ? 'PAUSED' : 'PLAYING',
       unlimitedContinuation: Boolean(saved.unlimitedContinuation),
-      hiddenCells: settings.hiddenMode && Array.isArray(saved.hiddenCells) ? saved.hiddenCells : [],
-      hiddenModeUsed: Boolean(saved.hiddenModeUsed || settings.hiddenMode),
+      hiddenCells: settings.hiddenCount > 0 && Array.isArray(saved.hiddenCells) ? saved.hiddenCells : [],
+      hiddenModeUsed: Boolean(saved.hiddenModeUsed || settings.hiddenCount > 0),
+      hiddenCountUsed: saved.hiddenCountUsed ?? (settings.hiddenCount > 0 ? settings.hiddenCount : saved.hiddenModeUsed ? 2 : 0),
+      fadedNumbersUsed: Boolean(saved.fadedNumbersUsed || settings.fadedNumbers),
       stats,
       settings,
     };
@@ -142,7 +149,9 @@ function buildInitialBundle(): InitialBundle {
     status: 'PLAYING',
     unlimitedContinuation: false,
     hiddenCells: [],
-    hiddenModeUsed: settings.hiddenMode,
+    hiddenModeUsed: settings.hiddenCount > 0,
+    hiddenCountUsed: settings.hiddenCount,
+    fadedNumbersUsed: settings.fadedNumbers,
     stats,
     settings,
   };
@@ -184,12 +193,15 @@ export default function App() {
   const [recentlyRevealedCells, setRecentlyRevealedCells] = useState<CellPos[]>([]);
   const [hiddenSwapNonce, setHiddenSwapNonce] = useState<number>(0);
   const [hiddenModeUsed, setHiddenModeUsed] = useState<boolean>(init.hiddenModeUsed);
+  const [hiddenCountUsed, setHiddenCountUsed] = useState<HiddenCount>(init.hiddenCountUsed);
+  const [fadedNumbersUsed, setFadedNumbersUsed] = useState<boolean>(init.fadedNumbersUsed);
   const [isNewBest, setIsNewBest] = useState<boolean>(false);
   const [noticeText, setNoticeText] = useState<string | null>(null);
   const [screen, setScreen] = useState<AppScreen>('TITLE');
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
-  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [roomPinCode, setRoomPinCode] = useState<string | null>(null);
   const [roomDoc, setRoomDoc] = useState<RoomDoc | null>(null);
   const [roomPlayers, setRoomPlayers] = useState<RoomPlayerDoc[]>([]);
   const [roomError, setRoomError] = useState<string | null>(null);
@@ -256,19 +268,25 @@ export default function App() {
 
   // Subscribe to active multiplayer room & player list
   useEffect(() => {
-    if (!activeRoomCode || !user) {
+    if (!activeRoomId || !user) {
       setRoomDoc(null);
       setRoomPlayers([]);
+      setRoomPinCode(null);
       return;
     }
     setRoomError(null);
+    void fetchRoomPinCode(activeRoomId).then((code) => {
+      if (code) setRoomPinCode(code);
+    });
+
     const unsubRoom = subscribeToRoom(
-      activeRoomCode,
+      activeRoomId,
       (nextRoom) => {
         setRoomDoc(nextRoom);
         if (!nextRoom) {
           setRoomError('Phòng thi đấu đã được đóng hoặc không còn tồn tại.');
-          setActiveRoomCode(null);
+          setActiveRoomId(null);
+          setRoomPinCode(null);
           setRoomPlayers([]);
           setScreen((prev) => (prev === 'MULTI_MATCH' ? 'MULTI_LOBBY' : prev));
           return;
@@ -277,7 +295,7 @@ export default function App() {
           setScreen('MULTI_MATCH');
         } else if (nextRoom.status === 'lobby' && screenRef.current === 'MULTI_MATCH') {
           void resetPlayerForNewRound(
-            nextRoom.code,
+            nextRoom.id,
             user.uid,
             nextRoom.roundNumber
           ).catch(() => {});
@@ -290,7 +308,7 @@ export default function App() {
     );
 
     const unsubPlayers = subscribeToPlayers(
-      activeRoomCode,
+      activeRoomId,
       (list) => setRoomPlayers(list),
       () => {
         setRoomError('Không thể cập nhật danh sách người chơi lúc này.');
@@ -301,7 +319,7 @@ export default function App() {
       unsubRoom();
       unsubPlayers();
     };
-  }, [activeRoomCode, user]);
+  }, [activeRoomId, user]);
 
   // Persist game state whenever core fields change
   useEffect(() => {
@@ -319,6 +337,8 @@ export default function App() {
       unlimitedContinuation,
       hiddenCells,
       hiddenModeUsed,
+      hiddenCountUsed,
+      fadedNumbersUsed,
       savedAt: Date.now(),
     });
   }, [
@@ -334,6 +354,8 @@ export default function App() {
     unlimitedContinuation,
     hiddenCells,
     hiddenModeUsed,
+    hiddenCountUsed,
+    fadedNumbersUsed,
   ]);
 
   // Timer loop (pauses outside single-player, when modal open, game paused/ended, or browser tab hidden)
@@ -405,8 +427,25 @@ export default function App() {
   );
 
   const startNewGame = useCallback(
-    (targetDiff?: Difficulty) => {
+    (
+      targetDiff?: Difficulty,
+      overrides?: { hiddenCount?: HiddenCount; fadedNumbers?: boolean }
+    ) => {
       const nextDiff = targetDiff || difficulty;
+      const nextHiddenCount: HiddenCount =
+        overrides?.hiddenCount !== undefined ? overrides.hiddenCount : settings.hiddenCount;
+      const nextFadedNumbers: boolean =
+        overrides?.fadedNumbers !== undefined ? overrides.fadedNumbers : settings.fadedNumbers;
+
+      if (overrides !== undefined) {
+        setSettings((prev) => ({
+          ...prev,
+          hiddenCount: nextHiddenCount,
+          hiddenMode: nextHiddenCount > 0,
+          fadedNumbers: nextFadedNumbers,
+        }));
+      }
+
       const { puzzle, solution: nextSol } = generatePuzzle(nextDiff);
       setDifficulty(nextDiff);
       setInitialPuzzle(puzzle);
@@ -423,7 +462,9 @@ export default function App() {
       setHintInfo(null);
       setHiddenCells([]);
       setRecentlyRevealedCells([]);
-      setHiddenModeUsed(settings.hiddenMode);
+      setHiddenModeUsed(nextHiddenCount > 0);
+      setHiddenCountUsed(nextHiddenCount);
+      setFadedNumbersUsed(nextFadedNumbers);
       setIsNewBest(false);
       setLockedDigit(null);
       setLastChangedCell(null);
@@ -431,9 +472,15 @@ export default function App() {
       setPendingNewGameDiff(null);
       setSelectedCell({ row: 4, col: 4 });
       setStats((prev) => recordGameStarted(prev, nextDiff));
-      showNotice(`Đã tạo ván mới mức ${DIFFICULTIES[nextDiff].label}.`);
+
+      const modTags: string[] = [];
+      if (nextHiddenCount === 2) modTags.push('Hidden');
+      if (nextHiddenCount === 4) modTags.push('Hidden 2.0');
+      if (nextFadedNumbers) modTags.push('Faded Numbers');
+      const suffix = modTags.length > 0 ? ` · ${modTags.join(' + ')}` : '';
+      showNotice(`Đã tạo ván mới mức ${DIFFICULTIES[nextDiff].label}${suffix}.`);
     },
-    [difficulty, settings.hiddenMode, showNotice]
+    [difficulty, settings.hiddenCount, settings.fadedNumbers, showNotice]
   );
 
   const requestNewGame = useCallback(
@@ -461,12 +508,14 @@ export default function App() {
     setHintInfo(null);
     setHiddenCells([]);
     setRecentlyRevealedCells([]);
-    setHiddenModeUsed(settings.hiddenMode);
+    setHiddenModeUsed(settings.hiddenCount > 0);
+    setHiddenCountUsed(settings.hiddenCount);
+    setFadedNumbersUsed(settings.fadedNumbers);
     setIsNewBest(false);
     setLastChangedCell(null);
     setFlashUnits(null);
     showNotice('Đã làm lại ván hiện tại từ đầu.');
-  }, [initialPuzzle, settings.hiddenMode, showNotice]);
+  }, [initialPuzzle, settings.hiddenCount, settings.fadedNumbers, showNotice]);
 
   const applyDigitToCell = useCallback(
     (pos: CellPos, num: number, forceValue = false) => {
@@ -530,15 +579,23 @@ export default function App() {
       nonceRef.current += 1;
       const currentNonce = nonceRef.current;
 
-      // Helper to advance Hidden Mode swap after placing a digit
+      // Helper to advance Hidden / Hidden 2.0 swap after placing a digit
       const rotateHiddenCells = () => {
-        if (!settings.hiddenMode) return false;
+        if (settings.hiddenCount <= 0) return false;
         const prevHidden = hiddenCells;
-        const nextHidden = pickRandomHiddenCells(nextBoard, pos, prevHidden, 2);
+        const nextHidden = pickRandomHiddenCells(
+          nextBoard,
+          pos,
+          prevHidden,
+          settings.hiddenCount
+        );
         setRecentlyRevealedCells(prevHidden);
         setHiddenCells(nextHidden);
         setHiddenSwapNonce((n) => n + 1);
         setHiddenModeUsed(true);
+        setHiddenCountUsed((prev) =>
+          settings.hiddenCount > prev ? settings.hiddenCount : prev
+        );
         return true;
       };
 
@@ -718,11 +775,11 @@ export default function App() {
     setBoard(previous.board);
     setNotes(previous.notes);
     setRecentlyRevealedCells(hiddenCells);
-    setHiddenCells(settings.hiddenMode ? previous.hiddenCells : []);
+    setHiddenCells(settings.hiddenCount > 0 ? previous.hiddenCells : []);
     setHiddenSwapNonce((n) => n + 1);
     setHintInfo(null);
     if (settings.soundEnabled) soundFX.erase();
-  }, [status, undoStack, board, notes, hiddenCells, settings.hiddenMode, settings.soundEnabled]);
+  }, [status, undoStack, board, notes, hiddenCells, settings.hiddenCount, settings.soundEnabled]);
 
   const handleRedo = useCallback(() => {
     if (status !== 'PLAYING' || redoStack.length === 0) return;
@@ -739,11 +796,11 @@ export default function App() {
     setBoard(next.board);
     setNotes(next.notes);
     setRecentlyRevealedCells(hiddenCells);
-    setHiddenCells(settings.hiddenMode ? next.hiddenCells : []);
+    setHiddenCells(settings.hiddenCount > 0 ? next.hiddenCells : []);
     setHiddenSwapNonce((n) => n + 1);
     setHintInfo(null);
     if (settings.soundEnabled) soundFX.note();
-  }, [status, redoStack, board, notes, hiddenCells, settings.hiddenMode, settings.soundEnabled]);
+  }, [status, redoStack, board, notes, hiddenCells, settings.hiddenCount, settings.soundEnabled]);
 
   const handleHint = useCallback(() => {
     if (status !== 'PLAYING') return;
@@ -802,25 +859,59 @@ export default function App() {
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<GameSettings>) => {
-      if (patch.hiddenMode !== undefined && patch.hiddenMode !== settings.hiddenMode) {
-        if (!patch.hiddenMode) {
+      const normalized: Partial<GameSettings> = { ...patch };
+      if (patch.hiddenCount !== undefined) {
+        normalized.hiddenMode = patch.hiddenCount > 0;
+      } else if (patch.hiddenMode !== undefined) {
+        normalized.hiddenCount = patch.hiddenMode
+          ? settings.hiddenCount > 0
+            ? settings.hiddenCount
+            : 2
+          : 0;
+      }
+
+      if (
+        normalized.hiddenCount !== undefined &&
+        normalized.hiddenCount !== settings.hiddenCount
+      ) {
+        if (normalized.hiddenCount === 0) {
           setRecentlyRevealedCells(hiddenCells);
           setHiddenCells([]);
           setHiddenSwapNonce((n) => n + 1);
           showNotice('Đã tắt Chế độ ẩn và hiện lại toàn bộ ô.');
+        } else if (normalized.hiddenCount === 2) {
+          setHiddenModeUsed(true);
+          setHiddenCountUsed((prev) => (prev < 2 ? 2 : prev));
+          showNotice('Đã bật Hidden: mỗi lần điền số sẽ tạm ẩn 2 ô ngẫu nhiên.');
         } else {
           setHiddenModeUsed(true);
-          showNotice('Đã bật Chế độ ẩn: mỗi lần điền số sẽ tạm ẩn 2 ô ngẫu nhiên.');
+          setHiddenCountUsed(4);
+          showNotice('Đã bật Hidden 2.0: mỗi lần điền số sẽ tạm ẩn 4 ô ngẫu nhiên.');
         }
       }
-      setSettings((prev) => ({ ...prev, ...patch }));
+
+      if (
+        normalized.fadedNumbers !== undefined &&
+        normalized.fadedNumbers !== settings.fadedNumbers
+      ) {
+        if (normalized.fadedNumbers) {
+          setFadedNumbersUsed(true);
+          showNotice('Đã bật Faded Numbers: ẩn bộ đếm số còn lại.');
+        } else {
+          showNotice('Đã tắt Faded Numbers: hiện lại bộ đếm số.');
+        }
+      }
+
+      setSettings((prev) => ({ ...prev, ...normalized }));
     },
-    [settings.hiddenMode, hiddenCells, showNotice]
+    [settings.hiddenCount, settings.fadedNumbers, hiddenCells, showNotice]
   );
 
   const handleToggleHiddenMode = useCallback(() => {
-    handleUpdateSettings({ hiddenMode: !settings.hiddenMode });
-  }, [handleUpdateSettings, settings.hiddenMode]);
+    const nextCount: HiddenCount =
+      settings.hiddenCount === 0 ? 2 : settings.hiddenCount === 2 ? 4 : 0;
+    handleUpdateSettings({ hiddenCount: nextCount, hiddenMode: nextCount > 0 });
+  }, [handleUpdateSettings, settings.hiddenCount]);
 
   const handleResetStats = useCallback(() => {
     const empty = createEmptyStats();
@@ -969,17 +1060,19 @@ export default function App() {
   ]);
 
   const handleLeaveMultiplayerRoom = useCallback(async () => {
-    const codeToLeave = activeRoomCode;
+    const idToLeave = activeRoomId;
     const roomToLeave = roomDoc;
-    setActiveRoomCode(null);
+    const pinToDelete = roomPinCode;
+    setActiveRoomId(null);
+    setRoomPinCode(null);
     setRoomDoc(null);
     setRoomPlayers([]);
     setRoomError(null);
     setScreen('MULTI_LOBBY');
-    if (user && codeToLeave) {
-      await leaveRoom(user, codeToLeave, roomToLeave);
+    if (user && idToLeave) {
+      await leaveRoom(user, idToLeave, roomToLeave, pinToDelete);
     }
-  }, [activeRoomCode, roomDoc, user]);
+  }, [activeRoomId, roomDoc, roomPinCode, user]);
 
   const savedGameSummary =
     filledCount > initialCluesCount &&
@@ -999,7 +1092,7 @@ export default function App() {
         <TitleScreen
           settings={settings}
           savedGameSummary={savedGameSummary}
-          onPlayOffline={() => setScreen('SINGLE')}
+          onPlayOffline={() => setScreen('PRE_GAME')}
           onPlayMultiplayer={() => {
             setRoomError(null);
             setScreen('MULTI_LOBBY');
@@ -1028,6 +1121,27 @@ export default function App() {
     );
   }
 
+  if (screen === 'PRE_GAME') {
+    return (
+      <>
+        <PreGameSetup
+          initialDifficulty={difficulty}
+          initialHiddenCount={settings.hiddenCount}
+          initialFadedNumbers={settings.fadedNumbers}
+          savedGameSummary={savedGameSummary}
+          onStartNewGame={({ difficulty: d, hiddenCount: hc, fadedNumbers: fn }) => {
+            startNewGame(d, { hiddenCount: hc, fadedNumbers: fn });
+            setScreen('SINGLE');
+          }}
+          onResumeSavedGame={() => setScreen('SINGLE')}
+          onBackToTitle={() => setScreen('TITLE')}
+        />
+
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   if (screen === 'MULTI_LOBBY') {
     return (
       <>
@@ -1035,14 +1149,16 @@ export default function App() {
           user={user}
           authLoading={authLoading}
           room={roomDoc}
+          roomPinCode={roomPinCode}
           players={roomPlayers}
-          activeRoomCode={activeRoomCode}
+          activeRoomId={activeRoomId}
           roomError={roomError}
           defaultDifficulty={difficulty}
           defaultHiddenMode={settings.hiddenMode}
-          onEnterRoom={(code) => {
+          onEnterRoom={(roomId, pinCode) => {
             setRoomError(null);
-            setActiveRoomCode(code);
+            setRoomPinCode(pinCode ?? null);
+            setActiveRoomId(roomId);
           }}
           onLeaveRoom={handleLeaveMultiplayerRoom}
           onBackToTitle={() => {
@@ -1202,13 +1318,20 @@ export default function App() {
             <span className="hidden sm:inline text-xs text-[#64748b] dark:text-[#7c8ba1]">
               {filledCount}/81 ô
             </span>
-            {settings.hiddenMode && (
+            {settings.hiddenCount > 0 && (
               <>
                 <span aria-hidden="true" className="text-[#94a3b8] dark:text-[#475569]">·</span>
                 <span className="text-xs font-medium text-[#1d4ed8] dark:text-[#7cb4ff]">
-                  {hiddenCells.length > 0
-                    ? `Đang ẩn ${hiddenCells.length} ô`
-                    : 'Chế độ ẩn'}
+                  {settings.hiddenCount === 4 ? 'Hidden 2.0' : 'Hidden'}
+                  {hiddenCells.length > 0 ? ` (${hiddenCells.length} ô)` : ''}
+                </span>
+              </>
+            )}
+            {settings.fadedNumbers && (
+              <>
+                <span aria-hidden="true" className="text-[#94a3b8] dark:text-[#475569]">·</span>
+                <span className="text-xs font-medium text-[#1d4ed8] dark:text-[#7cb4ff]">
+                  Faded Numbers
                 </span>
               </>
             )}
@@ -1337,7 +1460,9 @@ export default function App() {
             hintInfo={hintInfo}
             isPaused={status === 'PAUSED'}
             lockModeEnabled={lockModeEnabled}
-            hiddenMode={settings.hiddenMode}
+            hiddenMode={settings.hiddenCount > 0}
+            hiddenCount={settings.hiddenCount}
+            fadedNumbers={settings.fadedNumbers}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onErase={handleErase}
@@ -1363,6 +1488,8 @@ export default function App() {
           hintsUsed={hintsUsed}
           isNewBest={isNewBest}
           hiddenModeUsed={hiddenModeUsed}
+          hiddenCountUsed={hiddenCountUsed}
+          fadedNumbersUsed={fadedNumbersUsed}
           bestTimeSeconds={stats[difficulty].bestTimeSeconds}
           onNewGame={(d) => startNewGame(d)}
           onViewStats={() => setShowStatsModal(true)}
